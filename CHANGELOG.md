@@ -33,6 +33,10 @@ All notable changes to this project will be documented in this file.
   instead of filling 3/4 of its 8 192-sample ring. In Overdeck at
   256-frame blocks, pitch +16 % went from 111–131 ms to 66–101 ms after
   the move. An `OPENDECK_RING_MS` ring still fills, as asked.
+- In a plugin host, the deck's parameters (Pitch, Play, Cue, the jog)
+  reach it as soon as they change, not at its next drawn frame (up to
+  16 ms later). Overdeck's pitch +16 % is now heard 55–83 ms after the
+  move, and PLAY 5–11 ms.
 - A paused jog or a VINYL scratch is heard a buffer behind the wheel, not
   50 ms behind it: the output callback reads the track toward the wheel
   itself (as DVS does for a record), where the scrub used to be rendered

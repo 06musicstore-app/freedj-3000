@@ -162,18 +162,24 @@ fn follow_params(f: Follow) {
         // 1 ms: a scratch drawn in automation turns the jog in small steps.
         std::thread::sleep(Duration::from_millis(1));
         let Some(tx) = events.lock().unwrap().clone() else { continue };   // the deck is booting
+        let mut sent = false;
         let b = buttons.load(Ordering::Relaxed);
         let now = [b & 1 != 0, b & 2 != 0, b & 4 != 0];
         for e in button_edges(was, now) {
             log::debug!("plugin deck {id}: {e:?}");
             if tx.send(Event::Deck(e)).is_err() { return; }
+            sent = true;
         }
         was = now;
         let ticks = jog.ticks(f32::from_bits(platter.load(Ordering::Relaxed)));
-        if ticks != 0 && tx.send(Event::Deck(ControlEvent::JogDelta { delta: ticks, velocity_rpm: 0.0 })).is_err() { return; }
+        if ticks != 0 {
+            if tx.send(Event::Deck(ControlEvent::JogDelta { delta: ticks, velocity_rpm: 0.0 })).is_err() { return; }
+            sent = true;
+        }
         let pct = f32::from_bits(pitch.load(Ordering::Relaxed));
         if pct != last {
             if tx.send(Event::Deck(ControlEvent::TempoFader { position: pitch_to_fader(pct) })).is_err() { return; }
+            sent = true;
             if last.is_nan() || (pct - last).abs() >= 1.0 || pct == 0.0 { log::info!("plugin deck {id}: Pitch {pct:+.2} %"); }
             last = pct;
         }
@@ -186,9 +192,13 @@ fn follow_params(f: Follow) {
                 // like a CDJ after a load.
                 let play = std::env::var("OPENDECK_AUTOPLAY").as_deref() == Ok("1");
                 if tx.send(Event::Load { path: PathBuf::from(&want), play }).is_err() { return; }
+                sent = true;
             }
             loaded = want;
         }
+        // Applied now, not at the deck's next frame (a pitch move was heard
+        // up to 16 ms later for it).
+        if sent { if let Ok(h) = DeckHost::get() { h.wake(); } }
     }
 }
 

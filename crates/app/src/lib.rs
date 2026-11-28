@@ -3831,6 +3831,15 @@ impl DeckApp {
         if let Some(r) = &mut self.renderer { r.set_color_mode(mode); r.set_rgb(self.rb_rgb.clone()); }
     }
 
+    /// Apply what has come in on the event channel (a plugin's parameters,
+    /// a host's loads) now, between frames: the loop is woken for it
+    /// ([`DeckHost::wake`]), so a pitch move reaches the audio without
+    /// waiting for the next frame.  The frame drains the channel too.
+    pub(crate) fn apply_queued(&mut self) {
+        let evs: Vec<Event> = self.event_rx.try_iter().collect();
+        for ev in evs { self.apply(ev); }
+    }
+
     /// DECK VIEW changed: draw the whole deck or the screen alone, and
     /// resize the window to the new shape (fitted to its monitor, as at
     /// launch), so neither ends up letterboxed in the other's window.
@@ -5946,8 +5955,12 @@ impl DeckHost {
     }
 
     fn send(&self, cmd: HostCmd) {
-        if self.tx.send(cmd).is_ok() { let _ = self.proxy.lock().unwrap().send_event(()); }
+        if self.tx.send(cmd).is_ok() { self.wake(); }
     }
+    /// A deck's event channel has something in it (a plugin parameter
+    /// moved): wake the loop, which applies it now rather than at the next
+    /// frame (up to 16 ms later, and later still while idle).
+    pub fn wake(&self) { let _ = self.proxy.lock().unwrap().send_event(()); }
     pub fn add(&self, id: u64, cfg: Config) { self.send(HostCmd::Add(id, cfg)); }
     /// Close a deck and wait (up to 2 s) until it is dropped: its window,
     /// GPU surface and audio gone.  A host may exit, and unload the GPU
@@ -6013,6 +6026,8 @@ impl ApplicationHandler for MultiDeck {
                 }
             }
         }
+        // A wake from a plugin: its events, applied without a frame.
+        for (_, d) in &mut self.decks { d.apply_queued(); }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId, event: WindowEvent) {
@@ -6110,6 +6125,24 @@ mod host_load_tests {
         assert!(d.faceplate, "on again stays on");
         d.apply(Event::Ui(UiEvent::DeckView));
         assert!(!d.faceplate, "F still flips it");
+    }
+
+    /// A plugin's Pitch reaches the audio as soon as the loop is woken for
+    /// it, between frames: no frame is drawn here, only the queued events
+    /// applied (they waited for the next frame, up to 16 ms, before).
+    #[test]
+    fn a_queued_pitch_move_reaches_the_audio_without_a_frame() {
+        let mut d = deck(2.0);
+        let (tx, rx) = mpsc::channel();
+        d.event_rx = rx;
+        let before = f32::from_bits(d.audio.speed.load(Ordering::Relaxed));
+        tx.send(Event::Deck(ControlEvent::TempoFader { position: 0.0 })).unwrap();   // fastest
+        d.apply_queued();
+        let after = f32::from_bits(d.audio.speed.load(Ordering::Relaxed));
+        assert_eq!(before, 1.0);
+        assert!(after > 1.05, "speed {after} after the queued move");
+        d.apply_queued();
+        assert_eq!(f32::from_bits(d.audio.speed.load(Ordering::Relaxed)), after, "nothing queued, nothing changes");
     }
 
     /// The deck loop wakes for whichever deck needs it soonest.
