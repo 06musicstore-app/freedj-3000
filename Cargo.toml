@@ -127,3 +127,6 @@ rekordcrate = { path = "third_party/rekordcrate" }
 # Symphonia's FLAC crate with upstream PR #587 (32-bit FLAC stereo decoded
 # exactly). See third_party/symphonia-bundle-flac/VENDOR.md.
 symphonia-bundle-flac = { path = "third_party/symphonia-bundle-flac" }
+# rubato 0.15.0 with its window powers in f64: they overflowed a 32-bit usize
+# (the browser build). See third_party/rubato/VENDOR.md.
+rubato = { path = "third_party/rubato" }
