@@ -771,7 +771,10 @@ struct DeckApp {
     /// DVS (MENU → DVS): the interface's input while it is on.
     dvs_input: Option<dvs::DvsInput>,
     /// This deck can take an input (not inside a plugin host).
-    dvs_allowed: bool,
+    /// DVS may open the audio interface's input: the standalone app only.
+    /// In a plugin host the deck reads its input port instead
+    /// (`HostOutput::feed_input`); tests feed `audio.dvs` directly.
+    dvs_device: bool,
     /// The record had the deck last frame; its last speed; the fader's
     /// speed before it took over (back when DVS goes OFF).
     dvs_was_driving: bool,
@@ -1265,7 +1268,7 @@ impl DeckApp {
             script:            devscript::Script::from_env().map(|s| (s, Instant::now())),
             rb_rgb:            None,
             dvs_input:         None,
-            dvs_allowed:       false,
+            dvs_device:        false,
             dvs_was_driving:   false,
             dvs_last_speed:    0.0,
             dvs_fader_before:  1.0,
@@ -3014,13 +3017,14 @@ impl DeckApp {
     fn apply_dvs(&mut self) {
         let mode = self.settings.dvs;
         self.audio.dvs.set_mode(mode);
-        if mode == dvs::DvsMode::Off || !self.dvs_allowed {
+        if mode == dvs::DvsMode::Off {
             if self.dvs_input.take().is_some() { log::info!("dvs: off, input closed"); }
             self.audio.dvs.clear();
             #[cfg(target_os = "ios")]
             unsafe { freedj_audio_session_input(false) };
             return;
         }
+        if !self.dvs_device { return; }
         if self.dvs_input.is_none() {
             #[cfg(target_os = "ios")]
             unsafe { freedj_audio_session_input(true) };
@@ -5868,7 +5872,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     app.run_future = platform.run_future;
     app.window_attrs = platform.window;
     app.tile = cfg.host.as_ref().and_then(|h| h.tile);
-    app.dvs_allowed = cfg.host.is_none();
+    app.dvs_device = cfg.host.is_none();
     // Dev / bench: OPENDECK_DVS=abs|rel|int turns DVS on for this run (not saved).
     if let Ok(v) = std::env::var("OPENDECK_DVS") {
         if let Some(m) = dvs::DvsMode::ALL.iter().find(|m| m.label().eq_ignore_ascii_case(&v)) { app.settings.dvs = *m; }

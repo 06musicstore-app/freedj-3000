@@ -216,12 +216,6 @@ impl DvsRender {
             log::info!("dvs: ABS jump {:+.0} ms", ms - cur * 1000.0 / sr);
             cur = ms * sr / 1000.0;
         }
-        // The speed ramps across the block from where the last one ended: a
-        // step each block put a ~100 Hz staircase on the pitch (a warble
-        // like a low bit-rate file).
-        let from = self.last_speed.unwrap_or(o.speed);
-        let step = (o.speed - from) / n.max(1) as f64;
-        let mut speed = from;
         let (ls, le) = (self.loop_start.load(Ordering::Relaxed) / ch as u64, self.loop_end.load(Ordering::Relaxed) / ch as u64);
         let lp = (looping && le > ls).then_some((ls as f64, le as f64));
         // Below a crawl the sound fades out: a still record is silence, not
@@ -311,22 +305,12 @@ impl DvsInput {
         let ch = cfg.channels() as usize;
         let rate = cfg.sample_rate().0;
         let left = input_pair().min(ch.saturating_sub(2));
-        let fmt = match std::env::var("OPENDECK_DVS_FORMAT").as_deref() {
-            Ok("cd") | Ok("CD") => opendeck_timecode::Format::SeratoCd,
-            _ => opendeck_timecode::Format::SeratoVinyl,
-        };
+        let fmt = timecode_format();
         let mut vinyl = opendeck_timecode::Vinyl::new(rate, fmt);
         log::info!("dvs: input {name:?}, {ch} ch at {rate} Hz, record on inputs {}/{}, {}", left + 1, left + 2, fmt.label());
         let err = |e| log::warn!("dvs: input stream: {e}");
         let sh = Arc::clone(&shared);
-        let mut feed = move |data: &[f32]| {
-            vinyl.set_absolute(sh.mode() == DvsMode::Abs);
-            vinyl.push_f32(data, ch, left);
-            sh.store(&vinyl.state());
-            let frames = data.len() / ch.max(1);
-            sh.in_us.store((frames as u64 * 1_000_000 / rate as u64) as u32, Ordering::Relaxed);
-            sh.in_seq.fetch_add(1, Ordering::Relaxed);
-        };
+        let mut feed = move |data: &[f32]| decode(&mut vinyl, &sh, data, ch, left);
         let config: cpal::StreamConfig = cfg.clone().into();
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::I16 => {
@@ -341,6 +325,44 @@ impl DvsInput {
         };
         stream.play()?;
         Ok(DvsInput { _stream: stream, device: name })
+    }
+}
+
+/// OPENDECK_DVS_FORMAT=cd: a Serato control CD; else the record.
+fn timecode_format() -> opendeck_timecode::Format {
+    match std::env::var("OPENDECK_DVS_FORMAT").as_deref() {
+        Ok("cd") | Ok("CD") => opendeck_timecode::Format::SeratoCd,
+        _ => opendeck_timecode::Format::SeratoVinyl,
+    }
+}
+
+/// One block of the input (interleaved, `ch` channels, the record on
+/// `left`/`left + 1`) through the decoder into `shared`.
+fn decode(vinyl: &mut opendeck_timecode::Vinyl, sh: &DvsShared, data: &[f32], ch: usize, left: usize) {
+    vinyl.set_absolute(sh.mode() == DvsMode::Abs);
+    vinyl.push_f32(data, ch, left);
+    sh.store(&vinyl.state());
+    let frames = data.len() / ch.max(1);
+    sh.in_us.store((frames as u64 * 1_000_000 / vinyl.rate().max(1) as u64) as u32, Ordering::Relaxed);
+    sh.in_seq.fetch_add(1, Ordering::Relaxed);
+}
+
+/// DVS in a plugin host: the host owns the interface and hands the deck's
+/// audio input port here each block, so every hosted deck can have its own
+/// input pair (Overdeck's `input = [a, b]`).  The decoder is made when the
+/// deck starts, so the audio thread never allocates.
+pub struct HostDvs { vinyl: opendeck_timecode::Vinyl, shared: Arc<DvsShared> }
+
+impl HostDvs {
+    pub fn new(shared: Arc<DvsShared>, rate: u32) -> HostDvs {
+        HostDvs { vinyl: opendeck_timecode::Vinyl::new(rate, timecode_format()), shared }
+    }
+
+    /// One block of the input port, interleaved stereo.  Nothing while DVS
+    /// is OFF (the port may hold anything then).
+    pub fn feed(&mut self, stereo: &[f32]) {
+        if self.shared.mode() == DvsMode::Off { return; }
+        decode(&mut self.vinyl, &self.shared, stereo, 2, 0);
     }
 }
 
@@ -497,6 +519,46 @@ mod tests {
         assert!((pos_ms(&d) - e).abs() < 5.0, "a still record holds the deck");
         assert!(heard(&trace, 0.2) < 1e-4, "and is silent");
         assert!(d.dvs.drive_speed().abs() < 0.01);
+    }
+
+    /// A deck in a plugin host (Overdeck): the host owns the interface and
+    /// hands the deck its input port each block.  With DVS on, the record on
+    /// that port plays the deck; OFF, the port is ignored.
+    #[test]
+    fn a_hosted_deck_plays_from_the_record_on_its_input_port() {
+        use opendeck_timecode::{decoder::synth::Signal, vinyl::START_MS, Format};
+        use crate::audio_out::{HostOut, HostOutput, HostSlot};
+        let slot: HostSlot = Arc::new(std::sync::Mutex::new(None));
+        let d = AudioHandle::open(Box::new(HostOut { sample_rate: SR, slot: Arc::clone(&slot) }), None).unwrap();
+        d.load_samples(Arc::new(track()), SR, 2).unwrap();
+        let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
+        let mut sig = Signal::new(Format::SeratoVinyl, SR, START_MS as f64 + 100_000.0);
+        let (mut rec, mut input, mut buf) = (Vec::new(), Vec::new(), vec![0f32; SR as usize / 100 * 2]);
+        // The host's callback, 10 ms a block in real time.
+        let mut host = |secs: f64, out: &mut HostOutput| {
+            let t0 = Instant::now();
+            for n in 1..=(secs * 100.0) as u32 {
+                rec.clear();
+                sig.render(1.0, SR as usize / 100, &mut rec);
+                input.clear();
+                input.extend(rec.iter().map(|&v| v as f32 / 32768.0));
+                out.feed_input(&input);
+                out.fill(&mut buf);
+                if let Some(w) = (t0 + Duration::from_millis(10) * n).checked_duration_since(Instant::now()) { std::thread::sleep(w); }
+            }
+        };
+
+        host(0.6, &mut out);
+        assert!(!d.dvs.driving(), "DVS OFF: the record on the input port is ignored");
+        assert!(pos_ms(&d) < 50.0, "and the deck stays put: {}", pos_ms(&d));
+
+        d.dvs.set_mode(DvsMode::Rel);
+        host(0.6, &mut out);
+        assert!(d.dvs.driving(), "DVS REL: the record on the input port takes the deck");
+        let a = pos_ms(&d);
+        host(0.8, &mut out);
+        let b = pos_ms(&d);
+        assert!((b - a - 800.0).abs() < 60.0, "and plays it at the record's speed: moved {} ms in 800", b - a);
     }
 
     #[test]

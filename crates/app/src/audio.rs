@@ -647,6 +647,12 @@ pub(crate) struct StreamParts {
     processor: Mutex<Option<Processor>>,
 }
 
+impl StreamParts {
+    /// The deck's DVS state, for a decoder fed from somewhere other than a
+    /// device input (a plugin host's input port, `HostOutput::feed_input`).
+    pub(crate) fn dvs_shared(&self) -> Arc<crate::dvs::DvsShared> { Arc::clone(&self.dvs.shared) }
+}
+
 /// The deck state the output callback reads while the record drives.
 #[derive(Clone)]
 struct DvsParts {

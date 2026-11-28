@@ -79,7 +79,8 @@ what was tested where, is [docs/FEATURES.md](docs/FEATURES.md).
   turn; a paused jog plays the audio under the playhead; drag the big
   waveform to seek.
 - DVS: a Serato Control Vinyl on a turntable plays the deck through an
-  audio interface (MENU → DVS: ABS, REL or INT).
+  audio interface (MENU → DVS: ABS, REL or INT). As a plugin, the timecode
+  comes in on the plugin's audio input.
 - Tempo ±6 / ±10 / ±16 / WIDE, MASTER TEMPO key lock, and KEY SHIFT
   (±1 semitone a tap, up to an octave).
 - Three key-lock engines: Rubber Band R3 (default), Bungee, and WSOLA for

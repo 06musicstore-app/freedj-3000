@@ -309,7 +309,9 @@ impl Plugin for OpenDeck {
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
-        main_input_channels: None,
+        // The timecode for DVS (MENU → DVS): the host owns the interface
+        // and routes a deck's input pair here (Overdeck's `input = [a, b]`).
+        main_input_channels: NonZeroU32::new(2),
         main_output_channels: NonZeroU32::new(2),
         ..AudioIOLayout::const_default()
     }];
@@ -340,8 +342,13 @@ impl Plugin for OpenDeck {
         };
         if self.scratch.len() < frames * 2 { self.scratch.resize(frames * 2, 0.0); }   // a host breaking max_buffer_size
         let inter = &mut self.scratch[..frames * 2];
-        out.fill(inter);
         let chans = buffer.as_slice();
+        // In place: the buffer holds the input port until we write the output.
+        if chans.len() >= 2 {
+            for (i, f) in inter.chunks_exact_mut(2).enumerate() { f[0] = chans[0][i]; f[1] = chans[1][i]; }
+            out.feed_input(inter);
+        }
+        out.fill(inter);
         for (i, frame) in inter.chunks_exact(2).enumerate() {
             for (c, ch) in chans.iter_mut().enumerate() { ch[i] = frame[c.min(1)]; }
         }

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- DVS in a plugin host: the plugin has a stereo audio input, and with
+  MENU → DVS on, the timecode on that input plays the deck. The host owns
+  the interface, so each hosted deck can take its own input pair (for
+  Overdeck: a CDJ-1000 with a control CD on one pair, a turntable on
+  another). The standalone app still opens the interface itself.
+
 ### Fixed
 - macOS: turning DVS on closed the app, and it then closed on every launch
   (DVS is remembered): the app bundle had no microphone usage description,

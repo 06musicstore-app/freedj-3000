@@ -82,8 +82,19 @@ impl Drop for SetOnDrop {
 // ── A plugin host ────────────────────────────────────────────────────────────
 
 /// A plugin host's audio callback, standing in for the sound card's: the
-/// deck's output, interleaved stereo at the rate the deck was opened at.
-pub type HostOutput = Render;
+/// deck's output, interleaved stereo at the rate the deck was opened at,
+/// and its input port for DVS (the host owns the interface).
+pub struct HostOutput { render: Render, dvs: crate::dvs::HostDvs }
+
+impl HostOutput {
+    /// One block of output (interleaved stereo), from the RT thread: no
+    /// allocation, no blocking.  Silence where the deck has nothing ready.
+    pub fn fill(&mut self, out: &mut [f32]) { self.render.fill(out) }
+
+    /// The deck's audio input port for the block (interleaved stereo), for
+    /// DVS.  Call before [`HostOutput::fill`].
+    pub fn feed_input(&mut self, stereo: &[f32]) { self.dvs.feed(stereo) }
+}
 
 /// Where a [`HostOut`] deck leaves its [`HostOutput`] for the host to take.
 pub type HostSlot = Arc<Mutex<Option<HostOutput>>>;
@@ -100,7 +111,8 @@ impl AudioOut for HostOut {
     fn format(&self) -> Format { Format { sample_rate: self.sample_rate, channels: 2 } }
 
     fn start(self: Box<Self>, src: RenderSource) -> Result<Running> {
-        *self.slot.lock().unwrap() = Some(src.render());
+        let dvs = crate::dvs::HostDvs::new(src.0.dvs_shared(), self.sample_rate);
+        *self.slot.lock().unwrap() = Some(HostOutput { render: src.render(), dvs });
         Ok(Running::nothing())
     }
 }
