@@ -496,7 +496,7 @@ impl AudioHandle {
                                q_land: Arc::new(AtomicBool::new(false)), reading_rev: Arc::new(AtomicBool::new(false)) };
         let scrub = ScrubShared {
             target: Arc::new(AtomicU64::new(NO_SEEK)), from: Arc::new(AtomicU64::new(0)),
-            seq: Arc::new(AtomicU64::new(0)), live: Arc::new(AtomicBool::new(false)),
+            seq: Arc::new(AtomicU64::new(0)),
         };
 
         // ── 4. Ring buffer ─────────────────────────────────────────────────────
@@ -524,7 +524,6 @@ impl AudioHandle {
         let proc_seek       = Arc::clone(&seek_request);
         let proc_jump       = jump.clone();
         let proc_stats      = Arc::clone(&stats);
-        let proc_scrub      = scrub.clone();
         let stems           = Arc::new(StemControl::default());
         let proc_stems      = Arc::clone(&stems);
         let complete        = Arc::new(AtomicBool::new(true));
@@ -543,7 +542,6 @@ impl AudioHandle {
                     proc_in_flight,
                     proc_seek,
                     proc_jump,
-                    proc_scrub,
                     proc_stems,
                     proc_complete,
                     proc_dvs,
@@ -571,7 +569,7 @@ impl AudioHandle {
             device_ch, device_sr,
             consumer: Arc::new(Mutex::new(consumer)), playing: Arc::clone(&playing), stats: Arc::clone(&stats),
             drain_flag: Arc::clone(&drain_flag),
-            scrub_live: Arc::clone(&scrub.live), unplayed: Arc::clone(&jump.unplayed), relative: Arc::clone(&jump.relative),
+            scrub: ScrubParts { shared: scrub.clone(), stems: Arc::clone(&stems) }, unplayed: Arc::clone(&jump.unplayed), relative: Arc::clone(&jump.relative),
             dvs: DvsParts {
                 shared: Arc::clone(&dvs), samples: Arc::clone(&samples), position: Arc::clone(&position),
                 in_flight: Arc::clone(&in_flight), seek_request: Arc::clone(&seek_request),
@@ -634,8 +632,8 @@ pub(crate) struct StreamParts {
     playing:    Arc<AtomicBool>,
     stats:      Arc<AudioStats>,
     drain_flag: Arc<AtomicBool>,
-    /// A paused jog scrub is feeding the ring: play it, as if playing.
-    scrub_live: Arc<AtomicBool>,
+    /// The paused jog scrub, which the callback renders itself.
+    scrub: ScrubParts,
     /// Where the callback reports what a flush left unplayed (`JumpShared`).
     unplayed:   Arc<AtomicU64>,
     /// The flush is a relative jump (`JumpShared::relative`).
@@ -719,7 +717,6 @@ pub fn output_gain() -> f32 { f32::from_bits(OUTPUT_GAIN.load(Ordering::Relaxed)
 pub struct Render {
     consumer:   Arc<Mutex<rtrb::Consumer<f32>>>,
     playing:    Arc<AtomicBool>,
-    scrub_live: Arc<AtomicBool>,
     drain_flag: Arc<AtomicBool>,
     stats:      Arc<AudioStats>,
     device_ch:  usize,
@@ -729,6 +726,8 @@ pub struct Render {
     trim:       f32,
     /// DVS: renders the record's way while it has the deck.
     dvs:        crate::dvs::DvsRender,
+    /// The paused jog scrub, read here a buffer behind the wheel.
+    scrub:      ScrubRender,
     /// A seek while playing (BEAT JUMP, hot cue): up to SEEK_HOLD_S of the
     /// audio the seek threw away, played on until the new position's audio
     /// is ready and then crossfaded into it.  `tail_at` is how far it has
@@ -771,12 +770,13 @@ impl Render {
         let xf_frames = ((p.device_sr as f32 * SEEK_XFADE_S) as usize).max(1);
         let hold_frames = ((p.device_sr as f32 * SEEK_HOLD_S) as usize).max(2 * xf_frames);
         Render {
-            consumer: Arc::clone(&p.consumer), playing: Arc::clone(&p.playing), scrub_live: Arc::clone(&p.scrub_live),
+            consumer: Arc::clone(&p.consumer), playing: Arc::clone(&p.playing),
             drain_flag: Arc::clone(&p.drain_flag), stats: Arc::clone(&p.stats), device_ch: p.device_ch,
             fade_step: 1.0 / (p.device_sr as f32 * STOP_FADE_S).max(1.0),   // per frame
             gain: 1.0,
             trim: output_gain(),
             dvs: p.dvs.render(),
+            scrub: p.scrub.render(&p.dvs, Arc::clone(&p.playing)),
             tail: Vec::with_capacity(hold_frames * p.device_ch),
             tail_at: 0,
             xf_at: None,
@@ -820,7 +820,7 @@ impl Render {
             self.tail_at = self.tail.len();   // and any jump crossfade is over
             return;
         }
-        if !self.playing.load(Ordering::Relaxed) && !self.scrub_live.load(Ordering::Relaxed) {
+        if !self.playing.load(Ordering::Relaxed) {
             self.tail_at = self.tail.len();   // a pause ends any jump crossfade
             self.fade_in = None;
             self.priming = false;
@@ -840,6 +840,12 @@ impl Render {
                 // Fell to zero inside this buffer: the rest is
                 // silence and the flush can proceed.
             }
+            // A paused jog: the callback reads the track toward the wheel
+            // (whatever the ring held is stale).
+            if self.scrub.fill(out, self.device_ch) {
+                while consumer.pop().is_ok() {}
+                return;
+            }
             if self.drain_flag.load(Ordering::Acquire) {
                 let mut flushed = 0usize;
                 while consumer.pop().is_ok() { flushed += 1; }
@@ -849,6 +855,7 @@ impl Render {
             out.fill(0.0);
             return;
         }
+        self.scrub.end();  // PLAY: any scrub hands over to the transport
         self.gain = 1.0;   // playing: no fade-in, and a restart mid-fade snaps up
 
         // A seek while playing (BEAT JUMP, a hot cue).  Cutting the ring here
@@ -1273,6 +1280,63 @@ mod loop_read_tests {
         assert!(out.chunks(2).all(|f| (f[0] + f[1]).abs() < 1e-3));
     }
 
+    /// A paused jog is heard a buffer behind the wheel: a turn back
+    /// sounds backwards within two 10 ms buffers (it used to wait for 50 ms
+    /// of forward scrub already in the ring), a still wheel goes silent,
+    /// and PLAY carries on from where the wheel left the playhead.
+    #[test]
+    fn a_paused_jog_is_heard_a_buffer_behind_the_wheel() {
+        use super::*;
+        use crate::audio_out::{HostOut, HostSlot};
+        let _gain = GAIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sr = 48_000u32;
+        let slot: HostSlot = Arc::new(Mutex::new(None));
+        let d = AudioHandle::open(Box::new(HostOut { sample_rate: sr, slot: Arc::clone(&slot) }), None).unwrap();
+        // A ramp: each sample says which frame it is (1e-5 per frame).
+        let track: Vec<f32> = (0..sr as usize * 10).flat_map(|i| { let v = i as f32 * 1e-5; [v, v] }).collect();
+        d.load_samples(Arc::new(track), sr, 2).unwrap();
+        let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
+        let mut buf = vec![0f32; sr as usize / 100 * 2];   // 10 ms
+        let heard = |b: &[f32]| -> Vec<f64> { b.chunks(2).map(|f| f[0] as f64 * 1e5).collect() };
+        let mut run = |n: usize, out: &mut crate::audio_out::HostOutput, buf: &mut Vec<f32>| {
+            for _ in 0..n { out.fill(buf); thread::sleep(Duration::from_millis(10)); }
+        };
+        run(30, &mut out, &mut buf);                       // settle, paused at the start
+        let sec = sr as u64 * 2;                           // one second, interleaved
+
+        // The wheel goes forward, a little at a time.
+        let mut at = 0u64;
+        for _ in 0..15 {
+            let to = at + sec / 20;
+            d.scrub_to(at, to);
+            at = to;
+            run(1, &mut out, &mut buf);
+        }
+        let f = heard(&buf);
+        assert!(f.last().unwrap() > &f[0], "forward: the scrub is heard going forward");
+
+        // And back: the next buffers already run backwards.
+        d.scrub_to(at, at - sec / 2);
+        out.fill(&mut buf);
+        out.fill(&mut buf);
+        let f = heard(&buf);
+        let n = f.len();
+        assert!(f[n - 1] < f[n / 2], "a turn back is heard within 20 ms: {:.0} then {:.0}", f[n / 2], f[n - 1]);
+
+        // Still: it arrives, goes quiet and lets go.
+        run(50, &mut out, &mut buf);
+        assert_eq!(d.scrub.target.load(Ordering::Relaxed), NO_SEEK, "the scrub has let go");
+        assert!(buf.iter().all(|s| s.abs() < 1e-6), "a still wheel is silence");
+        let landed = (at - sec / 2) as f64 / 2.0;
+
+        // PLAY: from where the wheel left it.
+        d.set_playing(true);
+        run(30, &mut out, &mut buf);
+        let now = heard_sample(d.position.load(Ordering::Relaxed), d.in_flight.load(Ordering::Relaxed), false) as f64 / 2.0;
+        let played = (now - landed) / sr as f64;
+        assert!((0.2..0.4).contains(&played), "PLAY goes on from where the wheel left it: {played:.3} s past it after 0.3 s");
+    }
+
     #[test]
     fn a_loop_shorter_than_a_block_never_overreads_the_head() {
         // Loop [100, 120) (20 samples), want 50 from 110: tail 10, head capped
@@ -1287,7 +1351,7 @@ mod loop_read_tests {
     }
 }
 
-/// Paused jog scrub, shared by the handle and the processor.
+/// Paused jog scrub, shared by the handle and the output callback.
 #[derive(Clone)]
 struct ScrubShared {
     /// Where the wheel has put the playhead (interleaved samples), or NO_SEEK.
@@ -1296,33 +1360,27 @@ struct ScrubShared {
     from:   Arc<AtomicU64>,
     /// Bumped on every wheel movement.
     seq:    Arc<AtomicU64>,
-    /// The ring holds scrub audio: the callback plays while paused.
-    live:   Arc<AtomicBool>,
 }
 
-/// Frames rendered per scrub step, and how far ahead of the device the scrub
-/// stays: little, so the sound follows the hand, but more than a device
-/// period (PipeWire pulls ~1024 frames at a time; less starved the scrub).
-const SCRUB_BLOCK: usize = 128;
-const SCRUB_AHEAD_S: f64 = 0.050;
 /// How long the wheel must be still before the scrub lets go.
 const SCRUB_IDLE: Duration = Duration::from_millis(150);
 
 /// Render `n` frames of scrub audio from `samples` (`ch` interleaved),
 /// moving the read cursor `cur` (frames) toward `goal`, so a flick of the
 /// wheel plays as a short burst that slows into place, at most 8× either
-/// way. Linear
-/// interpolation between frames. Returns the new cursor and speed.
-#[allow(clippy::too_many_arguments, dead_code)]
+/// way. Linear interpolation between frames. Returns the new cursor and
+/// speed.
+#[cfg(test)]
 fn scrub_block(samples: &[f32], ch: usize, cur: f64, vel: f64, goal: f64, sample_rate: u32,
                n: usize, out: &mut Vec<f32>) -> (f64, f64) {
-    scrub_block_from(&|i| samples[i], samples.len(), ch, cur, vel, goal, sample_rate, n, out)
+    scrub_frames(&|i| samples[i], samples.len(), ch, cur, vel, goal, sample_rate, n, |_, _, v| out.push(v))
 }
 
-/// [`scrub_block`] reading through `src` (the stem mix while stems play).
+/// The scrub's motion, frame by frame: `emit(frame, channel, sample)` for
+/// each of `n` frames read through `src` (the stem mix while stems play).
 #[allow(clippy::too_many_arguments)]
-fn scrub_block_from(src: &dyn Fn(usize) -> f32, len: usize, ch: usize, mut cur: f64, mut vel: f64, goal: f64,
-                    sample_rate: u32, n: usize, out: &mut Vec<f32>) -> (f64, f64) {
+fn scrub_frames(src: &dyn Fn(usize) -> f32, len: usize, ch: usize, mut cur: f64, mut vel: f64, goal: f64,
+                sample_rate: u32, n: usize, mut emit: impl FnMut(usize, usize, f32)) -> (f64, f64) {
     let frames = len / ch.max(1);
     if frames < 2 { return (cur, 0.0); }
     let last = (frames - 1) as f64;
@@ -1332,7 +1390,7 @@ fn scrub_block_from(src: &dyn Fn(usize) -> f32, len: usize, ch: usize, mut cur: 
     // clicks.
     let lag = sample_rate as f64 * 0.040;
     let accel = 8.0 / (sample_rate as f64 * 0.010);
-    for _ in 0..n {
+    for k in 0..n {
         let want = ((goal - cur) / lag).clamp(-8.0, 8.0);
         vel += (want - vel).clamp(-accel, accel);
         cur = (cur + vel).clamp(0.0, last);
@@ -1342,10 +1400,126 @@ fn scrub_block_from(src: &dyn Fn(usize) -> f32, len: usize, ch: usize, mut cur: 
         for c in 0..ch {
             let a = src(i * ch + c);
             let b = src(j * ch + c);
-            out.push(a + (b - a) * t);
+            emit(k, c, a + (b - a) * t);
         }
     }
     (cur, vel)
+}
+
+/// What the output callback needs to play a paused jog scrub.
+#[derive(Clone)]
+struct ScrubParts {
+    shared: ScrubShared,
+    stems:  Arc<StemControl>,
+}
+
+impl ScrubParts {
+    /// No wheel (tests of the output path alone).
+    #[cfg(test)]
+    fn idle() -> ScrubParts {
+        ScrubParts {
+            shared: ScrubShared { target: Arc::new(AtomicU64::new(NO_SEEK)), from: Default::default(), seq: Default::default() },
+            stems: Default::default(),
+        }
+    }
+
+    fn render(&self, dvs: &DvsParts, playing: Arc<AtomicBool>) -> ScrubRender {
+        ScrubRender {
+            shared: self.shared.clone(), stems: Arc::clone(&self.stems), samples: Arc::clone(&dvs.samples), playing,
+            seek_request: Arc::clone(&dvs.seek_request), file_ch: dvs.file_ch.max(1), sample_rate: dvs.sample_rate,
+            cur: None, vel: 0.0, seen: 0, still: 0,
+        }
+    }
+}
+
+/// The paused jog scrub, played from the output callback: each buffer
+/// reads the track toward where the wheel is now, so the sound is one
+/// buffer behind the hand (it was rendered 50 ms ahead into the ring, and
+/// a turn back was heard only after that had played out). The same model
+/// as DVS (`DvsRender`): the hand sets where to go, the callback reads.
+struct ScrubRender {
+    shared: ScrubShared,
+    stems:  Arc<StemControl>,
+    samples: Arc<ArcSwap<Vec<f32>>>,
+    playing: Arc<AtomicBool>,
+    seek_request: Arc<AtomicU64>,
+    file_ch: usize,
+    sample_rate: u32,
+    /// Read cursor (frames) and speed (frames per output frame) while a
+    /// scrub is under way.
+    cur: Option<f64>,
+    vel: f64,
+    /// The last wheel move seen, and output frames since it.
+    seen: u64,
+    still: u64,
+}
+
+impl ScrubRender {
+    /// Render `out` (interleaved, `device_ch`) if a paused scrub is under
+    /// way. False: nothing to scrub (and a scrub that was has ended).
+    /// Real-time safe.
+    fn fill(&mut self, out: &mut [f32], device_ch: usize) -> bool {
+        let target = self.shared.target.load(Ordering::Acquire);
+        if target == NO_SEEK || self.playing.load(Ordering::Relaxed) || self.seek_request.load(Ordering::Acquire) != NO_SEEK {
+            self.end();
+            return false;
+        }
+        let buf = self.samples.load();
+        let ch = self.file_ch;
+        if buf.len() / ch < 2 { self.end(); return false; }
+        let cur = match self.cur {
+            Some(c) => c,
+            None => {
+                self.vel = 0.0;
+                self.still = 0;
+                self.seen = self.shared.seq.load(Ordering::Relaxed);
+                (self.shared.from.load(Ordering::Relaxed) / ch as u64) as f64
+            }
+        };
+        let seq = self.shared.seq.load(Ordering::Relaxed);
+        if seq != self.seen { self.seen = seq; self.still = 0; }
+        let dch = device_ch.max(1);
+        let n = out.len() / dch;
+        let goal = (target / ch as u64) as f64;
+        let bank = self.stems.bank_now();
+        let bank = bank.as_deref().filter(|b| b.is_for(&buf));
+        let mixer = Mixer::settled(bank, self.stems.gains());
+        let src = |i: usize| mixer.at(&buf, bank, i);
+        let (c, v) = scrub_frames(&src, buf.len(), ch, cur, self.vel, goal, self.sample_rate, n, |k, c, s| {
+            let f = &mut out[k * dch..(k + 1) * dch];
+            for (d, o) in f.iter_mut().enumerate() { if d.min(ch - 1) == c { *o = s; } }
+        });
+        // A still wheel is silence, not a held sample: the level follows
+        // the speed below a crawl (as DVS does for a still record), ramped
+        // across the buffer from the last speed to this one.
+        let (g0, g1) = (((self.vel.abs() / 0.05).min(1.0)) as f32, ((v.abs() / 0.05).min(1.0)) as f32);
+        for (k, f) in out.chunks_mut(dch).enumerate() {
+            let g = g0 + (g1 - g0) * (k as f32 + 1.0) / n.max(1) as f32;
+            for o in f { *o *= g; }
+        }
+        self.cur = Some(c);
+        self.vel = v;
+        self.still += n as u64;
+        let idle = self.still as f64 > SCRUB_IDLE.as_secs_f64() * self.sample_rate as f64;
+        if (goal - c).abs() < 2.0 && v.abs() < 0.05 && idle {
+            // Still and there: park on the spot, ready for PLAY.
+            let _ = self.shared.target.compare_exchange(target, NO_SEEK, Ordering::AcqRel, Ordering::Relaxed);
+            self.end();
+        }
+        true
+    }
+
+    /// The scrub is over (arrived, PLAY, or a seek): PLAY and seeks bring
+    /// their own `seek_request`; otherwise the deck goes on from where the
+    /// wheel left the playhead.
+    fn end(&mut self) {
+        let Some(c) = self.cur.take() else { return };
+        if self.seek_request.load(Ordering::Acquire) == NO_SEEK {
+            let len = self.samples.load().len() as u64;
+            let at = ((c.round().max(0.0)) as u64 * self.file_ch as u64).min(len);
+            self.seek_request.store(at, Ordering::Release);
+        }
+    }
 }
 
 /// The processor's view of the loop state (see `AudioHandle::loop_*`).
@@ -1386,7 +1560,6 @@ pub(crate) struct Processor {
     in_flight:  Arc<AtomicU64>,
     seek_request: Arc<AtomicU64>,
     jump:       JumpShared,
-    scrub:      ScrubShared,
     stems:      Arc<StemControl>,
     complete:   Arc<AtomicBool>,
     dvs:        Arc<crate::dvs::DvsShared>,
@@ -1405,13 +1578,6 @@ pub(crate) struct Processor {
     ts_out:     Vec<f32>,
     /// Scratch for a source block that wraps the loop boundary (tail + head).
     loop_buf:   Vec<f32>,
-    /// Paused jog scrub: the read cursor (frames), its speed (frames per
-    /// output frame), the last scrub request seen and when it came.
-    scrub_cur:  Option<f64>,
-    scrub_vel:  f64,
-    scrub_seen: u64,
-    scrub_moved: opendeck_types::time::Instant,
-    scrub_buf:  Vec<f32>,
     /// Stems: the ramp state and the mixed source block.
     mixer:      Mixer,
     mix_buf:    Vec<f32>,
@@ -1480,7 +1646,6 @@ impl Processor {
         in_flight:  Arc<AtomicU64>,
         seek_request: Arc<AtomicU64>,
         jump:       JumpShared,
-        scrub:      ScrubShared,
         stems:      Arc<StemControl>,
         complete:   Arc<AtomicBool>,
         dvs:        Arc<crate::dvs::DvsShared>,
@@ -1511,16 +1676,11 @@ impl Processor {
 
         Processor {
             samples, position, playing, speed, key_lock, key_shift, lp, drain_flag, in_flight, seek_request, jump,
-            scrub, stems, complete, dvs, sample_rate, file_ch, device_ch, producer, ring_len, stats,
+            stems, complete, dvs, sample_rate, file_ch, device_ch, producer, ring_len, stats,
             stretcher,
             proc_pos: 0,
             ts_out: Vec::with_capacity(BLOCK_FRAMES * file_ch * 8),
             loop_buf: Vec::with_capacity(BLOCK_FRAMES * file_ch),
-            scrub_cur: None,
-            scrub_vel: 0.0,
-            scrub_seen: 0,
-            scrub_moved: opendeck_types::time::Instant::now(),
-            scrub_buf: Vec::with_capacity(SCRUB_BLOCK * file_ch),
             mixer: Mixer::default(),
             mix_buf: Vec::with_capacity(BLOCK_FRAMES * file_ch),
             drain_wait: None,
@@ -1623,59 +1783,9 @@ impl Processor {
             if req != NO_SEEK { self.proc_pos = req; self.position.store(self.proc_pos, Ordering::Relaxed); }
             self.in_flight.store(0, Ordering::Relaxed);
         }
-        // ── Paused jog scrub ──────────────────────────────────────────────────
-        // Read straight from the track toward the wheel's position (no
-        // stretcher: the pitch follows the wheel, as on a record), a couple of
-        // blocks ahead of the device. Ends when the wheel has been still for
-        // SCRUB_IDLE and the cursor has arrived, or at once on PLAY / a seek.
-        let target = self.scrub.target.load(Ordering::Acquire);
-        if target != NO_SEEK && !self.playing.load(Ordering::Relaxed) && self.seek_request.load(Ordering::Acquire) == NO_SEEK {
-            let current = self.samples.load_full();
-            let frames = current.len() / file_ch.max(1);
-            if frames > 1 {
-                let (scrub, scrub_vel) = (&self.scrub, &mut self.scrub_vel);
-                let cur = *self.scrub_cur.get_or_insert_with(|| {
-                    scrub.live.store(true, Ordering::Release);
-                    *scrub_vel = 0.0;
-                    log::debug!("proc: scrub from {}", scrub.from.load(Ordering::Relaxed));
-                    (scrub.from.load(Ordering::Relaxed) / file_ch as u64) as f64
-                });
-                let seq = self.scrub.seq.load(Ordering::Relaxed);
-                if seq != self.scrub_seen { self.scrub_seen = seq; self.scrub_moved = opendeck_types::time::Instant::now(); }
-                let goal = (target / file_ch as u64) as f64;
-                let queued = self.queued() / device_ch;
-                if queued as f64 >= SCRUB_AHEAD_S * sample_rate as f64 {
-                    return Wait::Sleep(Duration::from_millis(1));
-                }
-                self.scrub_buf.clear();
-                let bank = self.stems.bank().filter(|b| b.is_for(&current));
-                let mixer = &self.mixer;
-                let src = |i: usize| mixer.at(&current, bank.as_deref(), i);
-                let (c, v) = scrub_block_from(&src, current.len(), file_ch, cur, self.scrub_vel, goal, sample_rate, SCRUB_BLOCK, &mut self.scrub_buf);
-                self.scrub_cur = Some(c);
-                self.scrub_vel = v;
-                for f in self.scrub_buf.chunks(file_ch) {
-                    for d in 0..device_ch { let _ = self.producer.push(f[d.min(file_ch - 1)]); }
-                }
-                let arrived = (goal - c).abs() < 2.0 && v.abs() < 0.05;
-                if log::log_enabled!(log::Level::Trace) { log::trace!("proc: scrub gap {:.1} vel {v:.4} queued {queued} seq {seq}", goal - c); }
-                if !(arrived && self.scrub_moved.elapsed() > SCRUB_IDLE) { return Wait::Go; }
-                // Still and there: park on the spot, ready for PLAY.
-                let _ = self.scrub.target.compare_exchange(target, NO_SEEK, Ordering::AcqRel, Ordering::Relaxed);
-            }
-        }
-        if let Some(c) = self.scrub_cur.take() {
-            // The scrub is over (arrived, PLAY, or a seek). PLAY and seeks
-            // bring their own seek_request; an arrival parks the processor
-            // where the wheel left the playhead.
-            self.scrub.live.store(false, Ordering::Release);
-            log::debug!("proc: scrub ends at frame {c:.0}");
-            if self.seek_request.load(Ordering::Acquire) == NO_SEEK {
-                let at = ((c.round().max(0.0)) as u64 * file_ch as u64).min(self.samples.load().len() as u64);
-                self.seek_request.store(at, Ordering::Release);
-            }
-        }
-
+        // A paused jog scrub is the output callback's (`ScrubRender`): it
+        // reads the track itself, a buffer behind the wheel. Here the deck
+        // just stays parked; the scrub hands back through `seek_request`.
         // ── Pause handling ────────────────────────────────────────────────────
         // Park rather than poll: `AudioHandle::set_playing(true)` unparks us,
         // so PLAY/CUE still start within a block, and a paused deck costs no
@@ -2259,7 +2369,7 @@ mod output_gain_tests {
             device_ch: 2, device_sr: 48_000,
             consumer: Arc::new(Mutex::new(rx)), playing: Arc::new(AtomicBool::new(true)), stats: Arc::new(AudioStats::default()),
             drain_flag: Arc::new(AtomicBool::new(false)),
-            scrub_live: Arc::new(AtomicBool::new(false)), unplayed: Arc::new(AtomicU64::new(0)), relative: Arc::new(AtomicBool::new(true)),
+            scrub: ScrubParts::idle(), unplayed: Arc::new(AtomicU64::new(0)), relative: Arc::new(AtomicBool::new(true)),
             dvs: DvsParts::idle(),
             processor: Mutex::new(None),
         };
@@ -2636,7 +2746,7 @@ mod seek_while_playing_tests {
             device_ch: 1, device_sr: 48_000,
             consumer: Arc::new(Mutex::new(rx)), playing: Arc::new(AtomicBool::new(true)), stats: Arc::new(AudioStats::default()),
             drain_flag: Arc::new(AtomicBool::new(false)),
-            scrub_live: Arc::new(AtomicBool::new(false)), unplayed: Arc::new(AtomicU64::new(0)), relative: Arc::new(AtomicBool::new(true)),
+            scrub: ScrubParts::idle(), unplayed: Arc::new(AtomicU64::new(0)), relative: Arc::new(AtomicBool::new(true)),
             dvs: DvsParts::idle(),
             processor: Mutex::new(None),
         };
@@ -2742,7 +2852,7 @@ mod seek_while_playing_tests {
             device_ch: 1, device_sr: 48_000,
             consumer: Arc::new(Mutex::new(rx)), playing: Arc::new(AtomicBool::new(true)), stats: Arc::new(AudioStats::default()),
             drain_flag: Arc::new(AtomicBool::new(false)),
-            scrub_live: Arc::new(AtomicBool::new(false)), unplayed: Arc::new(AtomicU64::new(0)),
+            scrub: ScrubParts::idle(), unplayed: Arc::new(AtomicU64::new(0)),
             relative: Arc::new(AtomicBool::new(relative)),
             dvs: DvsParts::idle(),
             processor: Mutex::new(None),

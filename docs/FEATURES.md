@@ -64,7 +64,7 @@ Formats, bit depths, sample rates, tags and key-lock accuracy in detail:
 | QUANTIZE for cues and loops | ✅ | All |
 | SLIP mode: loops, held hot cues, VINYL scratches (the track runs on underneath and returns) | ✅ | All |
 | Jog wheel: VINYL (scratch) and CDJ (nudge) modes; the platter turns under the finger, one turn = one record turn | ✅ | All |
-| Scrub audio: a paused jog (or a VINYL scratch) plays the audio under the playhead | ✅ | All |
+| Scrub audio: a paused jog (or a VINYL scratch) plays the audio under the playhead, one output buffer behind the wheel (read in the output callback, as DVS is) | ✅ | All |
 | Drag the big waveform to seek | ✅ | All |
 | Tempo fader ±6 / ±10 / ±16 / WIDE; MASTER TEMPO key lock | ✅ | All |
 | KEY SHIFT (CDJ-3000 screen): ±1 semitone per tap up to an octave, RESET; the tempo stays put; the KEY readouts show the shifted key; a new track starts unshifted. Within 0.2 cents in all three key-lock engines, MASTER TEMPO on or off | ✅ | All (CDJ-3000 screen) |

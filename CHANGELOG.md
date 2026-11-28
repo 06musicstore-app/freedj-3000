@@ -12,6 +12,11 @@ All notable changes to this project will be documented in this file.
   another). The standalone app still opens the interface itself.
 
 ### Fixed
+- A paused jog or a VINYL scratch is heard a buffer behind the wheel, not
+  50 ms behind it: the output callback reads the track toward the wheel
+  itself (as DVS does for a record), where the scrub used to be rendered
+  ahead into the ring. A turn back is heard backwards within 20 ms, and a
+  still wheel is silence rather than a held sample.
 - macOS: turning DVS on closed the app, and it then closed on every launch
   (DVS is remembered): the app bundle had no microphone usage description,
   and macOS kills an app that opens an audio input without one. The macOS

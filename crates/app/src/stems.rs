@@ -255,6 +255,9 @@ impl Default for StemControl {
 impl StemControl {
     pub fn set_bank(&self, b: Option<Arc<StemBank>>) { self.bank.store(b); }
     pub fn bank(&self) -> Option<Arc<StemBank>> { self.bank.load_full() }
+    /// The bank without taking a reference of our own: for the output
+    /// callback, which must never be the one to free a replaced bank.
+    pub fn bank_now(&self) -> arc_swap::Guard<Option<Arc<StemBank>>> { self.bank.load() }
     pub fn set_gain(&self, i: usize, g: f32) { self.gains[i].store(g.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     pub fn gains(&self) -> [f32; 3] { std::array::from_fn(|i| f32::from_bits(self.gains[i].load(Ordering::Relaxed))) }
     /// Every stem at full: the original plays.
@@ -270,6 +273,13 @@ pub struct Mixer { g: [f32; 3], m: f32 }
 impl Default for Mixer { fn default() -> Self { Mixer { g: [1.0; 3], m: 0.0 } } }
 
 impl Mixer {
+    /// The mix as it sounds once settled at `gains`: the stems whenever a
+    /// bank is in and any stem is down, the original otherwise.
+    pub fn settled(bank: Option<&StemBank>, gains: [f32; 3]) -> Mixer {
+        let m = if bank.is_some() && gains.iter().any(|g| *g < 1.0) { 1.0 } else { 0.0 };
+        Mixer { g: gains, m }
+    }
+
     /// Still blending toward or away from the stems.
     pub fn active(&self) -> bool { self.m > 0.0 }
 
