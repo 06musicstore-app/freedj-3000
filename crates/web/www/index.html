@@ -10,9 +10,18 @@
        !important: winit sets the canvas's size inline when it creates it,
        and an inline size would pin it there. */
     canvas { display: block; width: 100vw !important; height: 100vh !important; outline: none; }
+    /* CONTROLS: the whole deck (jog, keys, tempo fader) or the screen alone. */
+    #controls {
+      position: fixed; top: 10px; right: 10px; z-index: 1;
+      font: 600 11px/1 system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase;
+      color: #ccc; background: rgba(30, 30, 32, .8); border: 1px solid #444; border-radius: 6px;
+      padding: 7px 10px; cursor: pointer; opacity: .55; transition: opacity .15s;
+    }
+    #controls:hover, #controls:focus-visible { opacity: 1; }
   </style>
 </head>
 <body>
+  <button id="controls" type="button" title="Show or hide the deck's controls (F)"></button>
   <script>
     // wgpu 22 reads GPUSupportedLimits.maxInterStageShaderComponents, which
     // browsers have removed (it reads undefined and wgpu panics), and passes
@@ -38,7 +47,32 @@
     // its glue load fresh, never one half from the browser's cache (an old
     // module under new glue drew nothing).  Locally it stays as written.
     const build = "__BUILD__";
-    const { default: init } = await import(`./pkg/opendeck_web.js?v=${build}`);
+    const { default: init, set_controls } = await import(`./pkg/opendeck_web.js?v=${build}`);
+
+    // CONTROLS on or off: ?controls=0 / 1, else as last left, else on.
+    // The page keeps the state and sets the deck to it (never flips it),
+    // and follows the F key, which flips the deck itself.
+    const button = document.getElementById("controls");
+    const stored = (() => { try { return localStorage.getItem("controls"); } catch { return null; } })();
+    const asked = new URLSearchParams(location.search).get("controls");
+    let on = (asked ?? stored ?? "1") !== "0";
+    const show = () => {
+      button.textContent = on ? "Hide controls" : "Show controls";
+      button.setAttribute("aria-pressed", String(on));
+      try { localStorage.setItem("controls", on ? "1" : "0"); } catch {}
+    };
+    show();
+    button.addEventListener("click", () => {
+      on = !on; show(); set_controls(on);
+      document.querySelector("canvas")?.focus();   // keys go back to the deck
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "KeyF" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== button) { on = !on; show(); }
+    }, true);
+
+    // The deck reads its starting state from here (init never returns:
+    // winit leaves its start by throwing, so nothing after it would run).
+    window.opendeckControls = on;
     init({ module_or_path: `./pkg/opendeck_web_bg.wasm?v=${build}` });
   </script>
 </body>

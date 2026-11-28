@@ -11,7 +11,8 @@
 mod audio;
 mod audius;
 
-use opendeck_app::{Config, Event, EventSlot, Platform, Spawn, TrackData};
+use opendeck_app::{Config, Event, EventSlot, Platform, Spawn, TrackData, UiEvent};
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -26,6 +27,24 @@ impl Spawn for PageJobs {
         log::debug!("job {name}");
         wasm_bindgen_futures::spawn_local(async move { job() });
         Ok(())
+    }
+}
+
+thread_local! {
+    /// The deck's event channel, for the page's calls into it.
+    static EVENTS: RefCell<Option<EventSlot>> = const { RefCell::new(None) };
+    /// A CONTROLS setting made before the deck was up, sent once it is.
+    static PENDING_CONTROLS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// The page's CONTROLS button: the whole deck (jog, keys, tempo fader)
+/// around the screen, or the screen alone.
+#[wasm_bindgen]
+pub fn set_controls(on: bool) {
+    let tx = EVENTS.with(|e| e.borrow().as_ref().and_then(|s| s.lock().unwrap().clone()));
+    match tx {
+        Some(tx) => { let _ = tx.send(Event::Ui(UiEvent::SetDeckView(on))); }
+        None => PENDING_CONTROLS.with(|p| p.set(Some(on))),
     }
 }
 
@@ -48,6 +67,15 @@ pub fn start() {
         follow: None,
     };
     let events: EventSlot = Arc::new(Mutex::new(None));
+    EVENTS.with(|e| *e.borrow_mut() = Some(Arc::clone(&events)));
+    // The page's CONTROLS state at load (`window.opendeckControls`), sent
+    // once the deck is up.
+    if let Some(on) = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("opendeckControls")).ok())
+        .and_then(|v| v.as_bool())
+    {
+        PENDING_CONTROLS.with(|p| p.set(Some(on)));
+    }
     let platform = Platform {
         audio_out: Some(Box::new(audio::WebAudioOut::new())),
         spawn: Arc::new(PageJobs),
@@ -80,6 +108,8 @@ async fn load_demo(events: EventSlot) {
         }
         Err(e) => log::warn!("{name}: {e}"),
     }
+    // The deck is up by now: a CONTROLS setting the page made before it was.
+    if let Some(on) = PENDING_CONTROLS.with(|p| p.take()) { set_controls(on); }
 }
 
 async fn fetch(url: &str) -> Result<Vec<u8>, String> {

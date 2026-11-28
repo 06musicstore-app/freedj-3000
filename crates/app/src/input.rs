@@ -40,6 +40,9 @@ pub enum UiEvent {
     /// DECK VIEW: the whole deck around the screen ↔ the screen alone
     /// (desktop; the F key).
     DeckView,
+    /// DECK VIEW set rather than flipped: true for the whole deck (the
+    /// browser page's CONTROLS button, which keeps its own state).
+    SetDeckView(bool),
     /// Toggle AUTO CUE: on load, cue at the first audible sound instead of 0:00.
     AutoCue,
     /// Cycle Waveform Color: RGB → 3 BAND → BLUE.

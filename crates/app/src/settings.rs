@@ -205,8 +205,9 @@ pub struct Settings {
     /// Which unit's screens to show.
     pub skin: Skin,
     /// Desktop: the whole deck (jog, keys, tempo fader) around the screen,
-    /// or the screen alone.  Defaults to the whole deck on the Mac and
-    /// Windows; `--faceplate` / `--screen-only` override it for one run.
+    /// or the screen alone.  Defaults to the whole deck on the Mac, Windows
+    /// and in a browser; `--faceplate` / `--screen-only` override it for
+    /// one run, and the browser page's CONTROLS button sets it.
     pub full_deck: bool,
     /// LIGHT MODE: the screen on a white ground (`theme.rs`), as the
     /// CDJ-3000 light-mode mods do.  Off by default.
@@ -262,7 +263,7 @@ const SEED: u8 = 4;
 impl Default for Settings {
     fn default() -> Self {
         Self { auto_cue_level_db: -48.0, quantize: true, tempo_range: 0.16, player: 0, jog_vinyl: true, perf_log: false, skin: Skin::Cdj3000,
-               full_deck: cfg!(any(target_os = "macos", target_os = "windows")), wave_color: WaveColor::ThreeBand, divisions: Divisions::Phrase,
+               full_deck: cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")), wave_color: WaveColor::ThreeBand, divisions: Divisions::Phrase,
                wave_position: WavePosition::Center, quantize_beats: 1.0, beat_jump_beats: 16.0, output_gain_db: 0.0, light: false, stems: true, dvs: crate::dvs::DvsMode::Off, dvs_status: "", seed: 0, phone: false }
     }
 }

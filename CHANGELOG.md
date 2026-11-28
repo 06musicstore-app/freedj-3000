@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- The browser version has a HIDE CONTROLS / SHOW CONTROLS button in the
+  top corner: the whole deck (jog, keys, tempo fader) or the screen alone.
+  The browser remembers the choice, `?controls=0` or `1` in the URL sets it,
+  and the deck now opens with its controls showing (it opened screen-only,
+  with nothing on the page to bring them back but the F key).
 - A mini flagship deck to print, with a CDJ-style shell
   (`hardware/cad/mini7/`): the 5" ring jog and the official 7" display.
   A deep bottom shell with finger grips under both sides and four round

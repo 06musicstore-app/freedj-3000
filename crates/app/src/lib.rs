@@ -59,8 +59,8 @@ use audio::AudioHandle;
 use opendeck_analysis::{BeatAnalyzerImpl, WaveformBuilder, WaveformCache};
 use opendeck_types::{BeatAnalyzer, BeatGrid};
 use renderer::{Renderer, WgpuRenderer};
-pub use input::{ControlEvent, Event, TrackData, JOG_SECS_PER_TICK};
-use input::{PerformMode, Screen as TopScreen, Source, UiEvent, ZOOM_LEVELS, ZOOM_DEFAULT};
+pub use input::{ControlEvent, Event, TrackData, UiEvent, JOG_SECS_PER_TICK};
+use input::{PerformMode, Screen as TopScreen, Source, ZOOM_LEVELS, ZOOM_DEFAULT};
 use browser::{Browser, Enter, Load};
 use snapshot::DeckSnapshot;
 use transport::Transport;
@@ -2093,6 +2093,10 @@ impl DeckApp {
             }
             Event::Ui(UiEvent::DeckView) => {
                 self.settings.cycle(settings::Setting::DeckView, 1);
+                self.apply_deck_view();
+            }
+            Event::Ui(UiEvent::SetDeckView(on)) => {
+                if self.settings.full_deck != on { self.settings.cycle(settings::Setting::DeckView, 1); }
                 self.apply_deck_view();
             }
             Event::Ui(UiEvent::PhaseMeterView) => { self.phase_ticks_view = !self.phase_ticks_view; log::info!("phase meter → {}", if self.phase_ticks_view { "alignment" } else { "beat display" }); }
@@ -6088,6 +6092,24 @@ mod host_load_tests {
         load_and_wait(&mut d, &b, true);
         assert_eq!(d.path, b);
         assert!(d.audio.playing.load(Ordering::Relaxed), "asked to play, it plays once loaded");
+    }
+
+    /// The browser page's CONTROLS button sets the deck view outright:
+    /// off draws the screen alone, on the whole deck, and a repeat leaves
+    /// it as it is (the page keeps its own state, so a toggle would drift).
+    #[test]
+    fn the_controls_button_sets_the_deck_view() {
+        let mut d = deck(2.0);
+        d.apply(Event::Ui(UiEvent::SetDeckView(false)));
+        assert!(!d.faceplate && !d.settings.full_deck, "off: the screen alone");
+        d.apply(Event::Ui(UiEvent::SetDeckView(false)));
+        assert!(!d.faceplate, "off again stays off");
+        d.apply(Event::Ui(UiEvent::SetDeckView(true)));
+        assert!(d.faceplate && d.settings.full_deck, "on: the whole deck");
+        d.apply(Event::Ui(UiEvent::SetDeckView(true)));
+        assert!(d.faceplate, "on again stays on");
+        d.apply(Event::Ui(UiEvent::DeckView));
+        assert!(!d.faceplate, "F still flips it");
     }
 
     /// The deck loop wakes for whichever deck needs it soonest.
