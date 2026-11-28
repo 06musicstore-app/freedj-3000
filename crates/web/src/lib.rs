@@ -9,6 +9,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod audio;
+mod audius;
 
 use opendeck_app::{Config, Event, EventSlot, Platform, Spawn, TrackData};
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,8 @@ pub fn start() {
         run_future: |f| wasm_bindgen_futures::spawn_local(f),
         window: |a| a.with_append(true).with_prevent_default(true).with_focusable(true),
         events: Some(Arc::clone(&events)),
+        // Audius, as a SOURCE row (the native apps have no catalogue).
+        catalog: Some(std::rc::Rc::new(audius::Audius)),
     };
     // The demo track, once the deck is up (run_on fills `events` first).
     wasm_bindgen_futures::spawn_local(load_demo(events));
