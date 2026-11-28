@@ -50,6 +50,7 @@ mod snapshot;
 mod phrases;
 mod taglist;
 mod theme;
+mod os;
 #[cfg(target_os = "android")]
 mod android;
 
@@ -77,7 +78,7 @@ use opendeck_types::time::Instant;
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowAttributes},
 };
@@ -204,10 +205,9 @@ fn split_chunk_trace(k: usize, n: usize, dt: f64) {
 /// file, opened and closed per line so it survives the app being killed.
 fn split_trace(line: &str) {
     log::info!("stems: {line}");
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    {
+    if let Some(dir) = os::device_files() {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(taglist::documents_dir().join("opendeck-stems-test.txt")) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("opendeck-stems-test.txt")) {
             let _ = writeln!(f, "{line}");
             let _ = f.sync_all();
         }
@@ -1328,7 +1328,7 @@ impl DeckApp {
             stems_split_tried: false,
             stems_model_held: false,
             stems_model_idle: None,
-            mem_warnings_seen: memory_warnings(),
+            mem_warnings_seen: os::memory_warnings(),
             ip_cache: (None, String::new()),
             stems_job: None,
             stem_wave_key: None,
@@ -3043,14 +3043,12 @@ impl DeckApp {
         if mode == dvs::DvsMode::Off {
             if self.dvs_input.take().is_some() { log::info!("dvs: off, input closed"); }
             self.audio.dvs.clear();
-            #[cfg(target_os = "ios")]
-            unsafe { freedj_audio_session_input(false) };
+            os::audio_session_input(false);
             return;
         }
         if !self.dvs_device { return; }
         if self.dvs_input.is_none() {
-            #[cfg(target_os = "ios")]
-            unsafe { freedj_audio_session_input(true) };
+            os::audio_session_input(true);
             match dvs::DvsInput::open(Arc::clone(&self.audio.dvs)) {
                 Ok(i) => { log::info!("dvs: {:?} on {}", mode, i.device); self.dvs_input = Some(i); }
                 Err(e) => log::warn!("dvs: no input: {e:#}"),
@@ -3440,7 +3438,7 @@ impl DeckApp {
         // iOS says memory is short: with no split running, let the model
         // go now even with STEMS open (the next split loads it again);
         // during a split, only note it in the stems log, with the memory.
-        let warnings = memory_warnings();
+        let warnings = os::memory_warnings();
         if warnings != self.mem_warnings_seen {
             self.mem_warnings_seen = warnings;
             let (used, left) = separate::model::memory_mb();
@@ -4492,7 +4490,7 @@ impl DeckApp {
             || frame_start.duration_since(self.last_input) < AWAKE_IDLE;
         if awake != self.keep_awake {
             self.keep_awake = awake;
-            set_idle_timer_disabled(awake);
+            os::set_idle_timer_disabled(awake);
         }
         if phone { self.phone_swipe(&mut touch); }
         self.events.append(&mut touch);
@@ -4607,33 +4605,8 @@ impl DeckApp {
     }
 }
 
-/// Keep the iPad screen awake while the deck is in the foreground — a locked
-/// screen means no touch control, so DJ apps disable auto-lock while active.
-/// iOS resets `idleTimerDisabled` to false on backgrounding, so we re-assert it
-/// on every foreground.  Implemented in ios/freedj/main.m; a no-op elsewhere.
-#[cfg(target_os = "ios")]
-extern "C" {
-    fn freedj_set_idle_timer_disabled(disabled: bool);
-    fn freedj_is_phone() -> bool;
-    fn freedj_memory_warnings() -> i32;
-    /// main.m: PlayAndRecord in measurement mode (no input processing) while
-    /// DVS is on, back to Playback when it is off.
-    fn freedj_audio_session_input(on: bool);
-}
-
-/// iOS memory warnings so far (ios/freedj/main.m counts them); 0 elsewhere.
-fn memory_warnings() -> i32 {
-    #[cfg(target_os = "ios")] { return unsafe { freedj_memory_warnings() }; }
-    #[allow(unreachable_code)] 0
-}
 /// How long an idle deck (not playing, untouched) keeps the iPad awake.
 const AWAKE_IDLE: Duration = Duration::from_secs(300);
-fn set_idle_timer_disabled(disabled: bool) {
-    #[cfg(target_os = "ios")]
-    unsafe { freedj_set_idle_timer_disabled(disabled); }
-    #[cfg(not(target_os = "ios"))]
-    let _ = disabled;
-}
 
 /// What a rekordbox ANLZ contributes to a load: the beat grid, the load cue
 /// (its first memory point), every memory point, and hot cues A–H — all as
@@ -5153,13 +5126,8 @@ impl ApplicationHandler for DeckApp {
 
         let (win_w, win_h) = self.initial_window_size();
         let mut attrs = WindowAttributes::default().with_title("freedj-3000");
-        // Only ask for a size where a window manager can grant one.  On iOS the
-        // requested size is applied to the UIWindow, so asking for 860x1090 got
-        // the deck drawn into a box that size in the corner of the iPad instead
-        // of filling the display; the layout aspect-fits the screen it is given,
-        // so letting it have the whole thing is both correct and what we want.
-        #[cfg(not(target_os = "ios"))]
-        {
+        // Only ask for a size where a window manager can grant one (not iOS).
+        if os::SIZES_WINDOW {
             // A first window taller than the screen (the full deck is 1090
             // high; a 13" MacBook has ~950 points) is scaled down to fit,
             // aspect kept; an explicit OPENDECK_WINDOW is taken as given.
@@ -5187,8 +5155,6 @@ impl ApplicationHandler for DeckApp {
                 renderer::set_fill_aspect(win_w as f32 / win_h as f32);
             }
         }
-        #[cfg(target_os = "ios")]
-        let _ = (win_w, win_h);
         let attrs = (self.window_attrs)(attrs);
 
         let window = Arc::new(
@@ -5203,18 +5169,8 @@ impl ApplicationHandler for DeckApp {
             window.set_cursor_visible(false);
         }
 
-        // iOS claims a swipe that starts at the top edge (Control Center /
-        // notifications) and at the bottom (home).  On the phone the BROWSE
-        // knob sits at the top of the side column, so a downward turn on it
-        // opened Control Center; the page-flip pill sits at the bottom.
-        // Deferring those edges makes the system gesture take a second swipe
-        // (the first shows the grab indicator), as games do.
-        #[cfg(target_os = "ios")]
-        {
-            use winit::platform::ios::{ScreenEdge, WindowExtIOS};
-            window.set_preferred_screen_edges_deferring_system_gestures(ScreenEdge::TOP | ScreenEdge::BOTTOM);
-            window.set_prefers_home_indicator_hidden(true);
-        }
+        // System gestures at the screen edges (iOS) deferred.
+        os::window_created(&window);
 
         let sz = window_px(&window);
         log::info!("window {}x{} px, scale {:.2}", sz.width, sz.height, window.scale_factor());
@@ -5254,7 +5210,7 @@ impl ApplicationHandler for DeckApp {
 
         // Foreground and active: hold the screen awake (cold-launch case; the
         // Occluded handler re-asserts it on every later foreground).
-        set_idle_timer_disabled(true);
+        os::set_idle_timer_disabled(true);
     }
 
     // Deliberately no `suspended()` teardown.  On winit's iOS backend Suspended
@@ -5322,7 +5278,7 @@ impl ApplicationHandler for DeckApp {
                 self.occluded = occluded;
                 // Release the auto-lock hold in the background, re-assert it on
                 // foreground (iOS resets idleTimerDisabled when backgrounding).
-                set_idle_timer_disabled(!occluded);
+                os::set_idle_timer_disabled(!occluded);
                 if !occluded { self.keep_awake = true; self.last_input = Instant::now(); }
                 if occluded {
                     log::info!("occluded (background): pausing render");
@@ -5540,36 +5496,10 @@ fn init_logging() {
         env_logger::Env::default().default_filter_or("info,wgpu=warn,naga=warn"),
     );
     b.format_timestamp_micros();   // beat and frame timing are measured from the log
-    // iOS: stderr goes nowhere without Xcode attached, so the log also goes to
-    // a file in the OpenDeck folder (Files app → OpenDeck DJ → opendeck-log.txt),
-    // this launch's, with the previous launch's kept beside it as
-    // opendeck-log-previous.txt.  Capped, so a long set cannot fill the iPad.
-    #[cfg(target_os = "ios")]
-    {
-        let dir = taglist::documents_dir();
-        let (cur, old) = (dir.join("opendeck-log.txt"), dir.join("opendeck-log-previous.txt"));
-        let _ = std::fs::rename(&cur, &old);
-        if let Ok(f) = std::fs::File::create(&cur) {
-            b.target(env_logger::Target::Pipe(Box::new(CappedLog { file: f, left: 4 << 20 })));
-        }
-    }
+    // Where stderr goes nowhere (iOS without Xcode), the log goes to a file
+    // the Files app shows (opendeck-log.txt in the OpenDeck folder).
+    if let Some(f) = os::log_file() { b.target(env_logger::Target::Pipe(f)); }
     b.init();
-}
-
-/// A log file that stops growing at a size limit.
-#[cfg(target_os = "ios")]
-struct CappedLog { file: std::fs::File, left: usize }
-#[cfg(target_os = "ios")]
-impl std::io::Write for CappedLog {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.left > 0 {
-            let n = buf.len().min(self.left);
-            self.left -= n;
-            let _ = std::io::Write::write_all(&mut self.file, &buf[..n]);
-        }
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> { std::io::Write::flush(&mut self.file) }
 }
 
 pub fn desktop_main() -> Result<()> {
@@ -5843,10 +5773,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     // Self-measured CPU use, every 10 s: the log, and on iOS a file the Files
     // app can show (no profiler reaches an App Store build).  INFO shows it.
     cpumeter::set_file_log(settings.perf_log);
-    #[cfg(target_os = "ios")]
-    cpumeter::start(Some(taglist::documents_dir().join("opendeck-perf.log")));
-    #[cfg(not(target_os = "ios"))]
-    cpumeter::start(None);
+    cpumeter::start(os::perf_log());
     // Dev hooks for headless tests: OPENDECK_SYNC=1 / OPENDECK_MASTER=1.
     if std::env::var("OPENDECK_SYNC").map(|v| v == "1").unwrap_or(false)   { link.sync.store(true, Ordering::Relaxed); }
     if std::env::var("OPENDECK_MASTER").map(|v| v == "1").unwrap_or(false) { link.want_master.store(true, Ordering::Relaxed); }
@@ -5997,18 +5924,7 @@ impl DeckHost {
         let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let done2 = Arc::clone(&done);
         std::thread::Builder::new().name("opendeck-ui".into()).spawn(move || {
-            let built = (|| -> Result<EventLoop<()>> {
-                #[cfg(all(unix, not(any(target_os = "android", target_os = "ios", target_os = "macos"))))]
-                {
-                    use winit::platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11};
-                    let mut b = EventLoop::builder();
-                    EventLoopBuilderExtX11::with_any_thread(&mut b, true);
-                    EventLoopBuilderExtWayland::with_any_thread(&mut b, true);
-                    return b.build().context("failed to create event loop");
-                }
-                #[allow(unreachable_code)]
-                EventLoop::new().context("failed to create event loop")
-            })();
+            let built = os::event_loop(true);
             let event_loop = match built {
                 Ok(el) => { let _ = ptx.send(Ok(el.create_proxy())); el }
                 Err(e) => { let _ = ptx.send(Err(e)); return; }
@@ -6117,24 +6033,7 @@ impl ApplicationHandler for MultiDeck {
 fn run_loop(mut app: DeckApp, host: bool) -> Result<()> {
     // In a plugin host the deck's window runs on a thread of the host's, not
     // the process's main thread.
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios", target_os = "macos"))))]
-    let event_loop = {
-        let mut b = EventLoop::builder();
-        if host {
-            use winit::platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11};
-            EventLoopBuilderExtX11::with_any_thread(&mut b, true);
-            EventLoopBuilderExtWayland::with_any_thread(&mut b, true);
-        }
-        b.build().context("failed to create event loop")?
-    };
-    #[cfg(not(any(target_os = "android", all(unix, not(any(target_os = "ios", target_os = "macos"))))))]
-    let event_loop = EventLoop::new().context("failed to create event loop")?;
-    #[cfg(target_os = "android")]
-    let event_loop = {
-        use winit::platform::android::EventLoopBuilderExtAndroid;
-        let app = android::APP.get().context("android_main did not store the activity")?.clone();
-        EventLoop::builder().with_android_app(app).build().context("failed to create event loop")?
-    };
+    let event_loop = os::event_loop(host)?;
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop.run_app(&mut app).context("event loop error")?;
 
@@ -6728,7 +6627,7 @@ pub extern "C" fn freedj_ios_main() {
     // the MENU's persisted PLAYER No. (seeded on first run).
     std::env::set_var("OPENDECK_PORTRAIT", "1");
     let player: Option<u8> = std::env::var("OPENDECK_PLAYER").ok().and_then(|v| v.parse().ok());
-    let default_player = if unsafe { freedj_is_phone() } { 4 } else { 3 };
+    let default_player = if os::is_phone() { 4 } else { 3 };
 
     // Music lives in Documents (shared with the Files app, so the user drops
     // tracks in there).  The bundled demo track is copied in once — if the user
@@ -6978,7 +6877,7 @@ mod load_off_frame_tests {
         super::stream_load_tests::wav(&wav, SR, 3.0, 0.0);
         let (tx, rx) = mpsc::channel();
         d.catalog = Some((std::rc::Rc::new(Wav(std::fs::read(&wav).unwrap())), tx));
-        d.load_selected(crate::browser::Load::Catalog { id: "x".into(), title: "Song".into(), artist: "Artist".into() });
+        let _ = d.load_selected(crate::browser::Load::Catalog { id: "x".into(), title: "Song".into(), artist: "Artist".into() });
         let ev = rx.try_recv().expect("the fetched track comes back as an event");
         assert!(matches!(&ev, Event::LoadData { name, .. } if name == "Artist - Song.wav"));
         d.apply(ev);
