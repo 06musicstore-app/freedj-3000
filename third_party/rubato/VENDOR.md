@@ -13,4 +13,6 @@ each value still rounds once into the sample type, as the usize did: on a
 64-bit target the output is bit-for-bit what it was.
 
 Used through `[patch.crates-io]` in the workspace Cargo.toml. Drop this
-when moving to a rubato that no longer computes them in usize.
+when moving to a rubato that no longer computes them in usize: rubato 5.1.0
+no longer has this code at all (checked 2026-11-28), so nothing to report
+upstream; moving there is its own API migration (0.15 → 5.x).
