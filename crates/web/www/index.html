@@ -34,8 +34,12 @@
     }
   </script>
   <script type="module">
-    import init from "./pkg/opendeck_web.js";
-    init();
+    // __BUILD__ is the commit, filled in by CI: each deploy's module and
+    // its glue load fresh, never one half from the browser's cache (an old
+    // module under new glue drew nothing).  Locally it stays as written.
+    const build = "__BUILD__";
+    const { default: init } = await import(`./pkg/opendeck_web.js?v=${build}`);
+    init({ module_or_path: `./pkg/opendeck_web_bg.wasm?v=${build}` });
   </script>
 </body>
 </html>

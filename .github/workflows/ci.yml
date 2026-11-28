@@ -105,6 +105,9 @@ jobs:
           cp crates/web/www/index.html site/
           cp crates/web/www/pkg/opendeck_web.js crates/web/www/pkg/opendeck_web_bg.wasm site/pkg/
           cp amplificate.mp3 site/demo.mp3
+          # Stamp the commit into the page's module URLs (cache busting).
+          sed -i "s/__BUILD__/${GITHUB_SHA::7}/" site/index.html
+          grep -c "${GITHUB_SHA::7}" site/index.html
           ls -la site site/pkg
 
       - name: Upload the site for Pages
