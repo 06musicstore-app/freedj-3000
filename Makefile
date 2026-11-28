@@ -53,7 +53,7 @@ ios_app        = $(shell cd ios && xcodebuild -project freedj.xcodeproj -scheme 
                    | awk '/ BUILT_PRODUCTS_DIR =/{print $$3}')/freedj.app
 
 .DEFAULT_GOAL := help
-.PHONY: deckbench help build debug web web-serve relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
+.PHONY: deckbench help build debug web web-serve tidy relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
 
 ## ── Build ──────────────────────────────────────────────────────────────────
 
@@ -240,6 +240,9 @@ reference: ## Download the CDJ-3000X manual and extract screen pages (local only
 	./tools/fetch-reference.sh
 
 ## ── Housekeeping ───────────────────────────────────────────────────────────
+
+tidy: ## Clean target/ if it has grown past TIDY_LIMIT_GB (default 20); cargo never prunes it
+	tools/tidy-target.sh
 
 clean: ## Remove build artifacts
 	$(CARGO) clean
