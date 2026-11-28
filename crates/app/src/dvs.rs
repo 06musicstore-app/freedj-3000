@@ -621,16 +621,23 @@ mod tests {
         });
         wait(0.6);
         let placed = d.dvs.seeks.load(Ordering::Relaxed);
-        let mut last = pos_ms(&d);
-        let mut biggest = 0.0f64;
+        let mut last = (pos_ms(&d), Instant::now());
+        // Each step against the time it really took: the hand is at most
+        // 1.8x, so a step may be ~2x the wall-clock gap plus a buffer's
+        // slack. (A fixed 40 ms per "10 ms" failed when a loaded machine
+        // slept the test 40-50 ms between looks.)
+        let mut worst = (0.0f64, 0.0f64);   // (step, its gap), the most over
         for _ in 0..200 {
             wait(0.01);
-            let p = pos_ms(&d);
-            biggest = biggest.max((p - last).abs());
-            last = p;
+            let (p, at) = (pos_ms(&d), Instant::now());
+            let gap = at.duration_since(last.1).as_secs_f64() * 1000.0;
+            let step = (p - last.0).abs();
+            if step - 2.0 * gap > worst.0 - 2.0 * worst.1 { worst = (step, gap); }
+            last = (p, at);
         }
         assert_eq!(d.dvs.seeks.load(Ordering::Relaxed), placed, "no jumps while rocking");
-        assert!(biggest < 40.0, "the playhead only moved as the hand did: biggest step {biggest:.1} ms in 10 ms");
+        assert!(worst.0 < 2.0 * worst.1 + 20.0,
+                "the playhead only moved as the hand did: a {:.1} ms step in {:.1} ms", worst.0, worst.1);
     }
 
     #[test]

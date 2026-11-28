@@ -268,10 +268,14 @@ mod tests {
     #[test]
     fn the_playhead_runs_on_eases_and_jumps() {
         let r = Remote::default();
+        let t0 = Instant::now();
         assert_eq!(r.smooth_playhead(2, 10.0, 1.0, true), 10.0, "the first packet is taken as is");
         std::thread::sleep(Duration::from_millis(50));
         let a = r.smooth_playhead(2, 10.0, 1.0, true);
-        assert!(a > 10.0 && a < 10.05, "ran on toward the stale packet, not stuck on it: {a}");
+        // At most as far as the clock went between the two (a loaded
+        // machine sleeps longer than asked, so not a fixed 50 ms).
+        let gone = t0.elapsed().as_secs_f64();
+        assert!(a > 10.0 && a <= 10.0 + gone, "ran on toward the stale packet, not stuck on it: {a} after {gone:.3} s");
         // Paused: a packet 0.2 s off is eased toward, not jumped to.
         let r = Remote::default();
         r.smooth_playhead(2, 10.0, 1.0, false);
