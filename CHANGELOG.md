@@ -17,6 +17,10 @@ All notable changes to this project will be documented in this file.
   itself (as DVS does for a record), where the scrub used to be rendered
   ahead into the ring. A turn back is heard backwards within 20 ms, and a
   still wheel is silence rather than a held sample.
+- DVS: holding the record under a scratch could click. The fade that
+  makes a still record silent was set once per buffer, so as the reading
+  wandered about zero the held sample's level stepped every 10 ms; it now
+  glides frame by frame.
 - macOS: turning DVS on closed the app, and it then closed on every launch
   (DVS is remembered): the app bundle had no microphone usage description,
   and macOS kills an app that opens an audio input without one. The macOS

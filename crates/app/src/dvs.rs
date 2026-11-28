@@ -218,14 +218,16 @@ impl DvsRender {
         }
         let (ls, le) = (self.loop_start.load(Ordering::Relaxed) / ch as u64, self.loop_end.load(Ordering::Relaxed) / ch as u64);
         let lp = (looping && le > ls).then_some((ls as f64, le as f64));
-        // Below a crawl the sound fades out: a still record is silence, not
-        // a held sample.
-        let gain = (o.speed.abs() / 0.05).min(1.0) as f32;
         // The speed ramps across the block from where the last one ended: a
         // step each block put a ~100 Hz staircase on the pitch (a warble
         // like a low bit-rate file, 2026-11-24).
         let from = self.last_speed.unwrap_or(o.speed);
-        read(&buf, ch, &mut cur, from, o.speed, gain, lp, out, device_ch);
+        // Below a crawl the sound fades out: a still record is silence, not
+        // a held sample. The level glides with the speed, frame by frame: set
+        // once a block, a held sample under a hand (the reading wandering
+        // about zero) stepped in level every buffer and clicked.
+        let level = |v: f64| (v.abs() / 0.05).min(1.0) as f32;
+        read(&buf, ch, &mut cur, from, o.speed, (level(from), level(o.speed)), lp, out, device_ch);
         self.clock += n as u64;
         self.cur = Some(cur);
         self.last_speed = Some(o.speed);
@@ -240,20 +242,23 @@ impl DvsRender {
 
 /// Read `out` (interleaved, `device_ch`) from `buf` (`ch` channels) at
 /// `cur`, the speed going from `from` to `to` frame by frame, looping in
-/// `lp` going forward.
+/// `lp` going forward, the level going from `gain.0` to `gain.1`.
 #[allow(clippy::too_many_arguments)]
-fn read(buf: &[f32], ch: usize, cur: &mut f64, from: f64, to: f64, gain: f32, lp: Option<(f64, f64)>, out: &mut [f32], device_ch: usize) {
+fn read(buf: &[f32], ch: usize, cur: &mut f64, from: f64, to: f64, gain: (f32, f32), lp: Option<(f64, f64)>, out: &mut [f32], device_ch: usize) {
     let frames = buf.len() / ch;
     let last = (frames - 1) as f64;
     let n = out.len() / device_ch.max(1);
     let step = (to - from) / n.max(1) as f64;
     let mut speed = from;
+    let mut nth = 0usize;
     // 4-point Hermite between samples: linear dulled the top end and let
     // images of it fold back down.
     for f in out.chunks_mut(device_ch.max(1)) {
         let i = cur.floor() as usize;
         let (h, j, k) = (i.saturating_sub(1), (i + 1).min(frames - 1), (i + 2).min(frames - 1));
         let t = (*cur - i as f64) as f32;
+        nth += 1;
+        let gain = gain.0 + (gain.1 - gain.0) * nth as f32 / n.max(1) as f32;
         for (d, s) in f.iter_mut().enumerate() {
             let c = d.min(ch - 1);
             *s = hermite(buf[h * ch + c], buf[i * ch + c], buf[j * ch + c], buf[k * ch + c], t) * gain;
@@ -485,7 +490,7 @@ mod tests {
         let mut last = 1.0;
         for (b, sp) in [1.0, 1.003, 0.997, 1.003, 1.0].into_iter().enumerate() {
             let _ = b;
-            super::read(&buf, 1, &mut cur, last, sp, 1.0, None, &mut out, 1);
+            super::read(&buf, 1, &mut cur, last, sp, (1.0, 1.0), None, &mut out, 1);
             heard.extend_from_slice(&out);
             last = sp;
         }
@@ -559,6 +564,32 @@ mod tests {
         host(0.8, &mut out);
         let b = pos_ms(&d);
         assert!((b - a - 800.0).abs() < 60.0, "and plays it at the record's speed: moved {} ms in 800", b - a);
+    }
+
+    /// A hand holding the record: the decoder's speed jitters about zero,
+    /// and the level that fades a still record out must glide, not step at
+    /// each buffer (a held sample whose level jumps every 10 ms clicks).
+    #[test]
+    fn a_held_record_fades_without_clicks() {
+        use crate::audio_out::{HostOut, HostSlot};
+        let slot: HostSlot = Arc::new(std::sync::Mutex::new(None));
+        let d = AudioHandle::open(Box::new(HostOut { sample_rate: SR, slot: Arc::clone(&slot) }), None).unwrap();
+        // A steady level, so the output shows the gain alone.
+        d.load_samples(Arc::new(vec![0.5f32; SR as usize * 20]), SR, 2).unwrap();
+        let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
+        d.dvs.set_mode(DvsMode::Rel);
+        let mut buf = vec![0f32; SR as usize / 100 * 2];
+        let mut heard = Vec::new();
+        // Playing, then held: the reading wanders about a standstill.
+        let speeds = [1.0; 10].into_iter().chain([0.0, 0.03, -0.02, 0.04, 0.0, 0.05, -0.03, 0.01, 0.0, 0.04, -0.01, 0.0].into_iter().cycle().take(60));
+        for sp in speeds {
+            d.dvs.store(&opendeck_timecode::VinylState { armed: true, signal: sp != 0.0, speed: sp, ..Default::default() });
+            out.fill(&mut buf);
+            heard.extend(buf.chunks(2).map(|f| f[0]));
+        }
+        assert!(d.dvs.driving());
+        let step = heard.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+        assert!(step < 0.005, "the level glides: largest step {step:.4} (0.5 full scale)");
     }
 
     #[test]
