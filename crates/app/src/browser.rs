@@ -114,11 +114,14 @@ pub enum Load {
     /// rekordbox laptop's collection when `rekordbox`): path and beat grid
     /// come from dbserver, the audio over the peer's NFS export.
     Db { ip: Ipv4Addr, id: u32, title: String, rekordbox: bool, #[serde(default)] sd: bool },
+    /// A track from the platform's online catalogue (`crate::catalog`), by
+    /// its id there; fetched whole, then loaded as bytes.
+    Catalog { id: String, title: String, artist: String },
 }
 
 /// What the header tile shows as the source.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SourceTile { None, Folder, Usb, Link }
+pub enum SourceTile { None, Folder, Usb, Link, Catalog }
 
 /// One visible row.
 #[derive(Clone)]
@@ -214,6 +217,8 @@ enum Loc {
     /// A linked player's search results for a query: only the key its list
     /// is asked and cached under (SEARCH itself is [`Loc::Search`]).
     DbSearch(String),
+    /// A list of the online catalogue, by its id there ("" = the top).
+    Catalog(String),
 }
 
 /// A linked player's row was pressed: the session opens (and, for a player
@@ -418,6 +423,8 @@ pub enum SourceKind {
     Usb,
     /// A player's media, or a rekordbox laptop, on PRO DJ LINK.
     Link,
+    /// The platform's online catalogue (`crate::catalog`).
+    Catalog,
 }
 
 /// One row of the SOURCE screen.
@@ -443,8 +450,17 @@ impl SourceRow {
             (Load::Local { path, .. }, SourceKind::Local | SourceKind::Usb) =>
                 self.path.as_ref().is_some_and(|root| path.starts_with(root)),
             (Load::Link { ip, .. } | Load::Db { ip, .. }, SourceKind::Link) => self.ip == Some(*ip),
+            (Load::Catalog { .. }, SourceKind::Catalog) => true,
             _ => false,
         }
+    }
+}
+
+/// A catalogue track as a list row.
+fn catalog_track_entry(t: crate::catalog::CatalogTrack) -> Entry {
+    Entry {
+        name: t.title.clone(), is_dir: false, artist: Some(t.artist.clone()), bpm: t.bpm, key: t.key.clone(), art: None,
+        kind: EntryKind::Track(Load::Catalog { id: t.id, title: t.title, artist: t.artist }),
     }
 }
 
@@ -556,6 +572,14 @@ pub struct Browser {
     font: u8,
     /// Which local tracks have OverCue stems (the "S" mark in lists).
     stem_marks: std::cell::RefCell<crate::stems::StemMarks>,
+    /// The platform's online catalogue, if it has one (`set_catalog`), and
+    /// its lists: those in (or why not), by key ("list:ID", "search:TEXT"),
+    /// the ones asked and not in yet, and where the answers come back.
+    catalog:     Option<std::rc::Rc<dyn crate::catalog::Catalog>>,
+    cat_lists:   std::collections::HashMap<String, Result<Vec<Entry>, String>>,
+    cat_asked:   std::collections::HashSet<String>,
+    cat_answers: (std::sync::mpsc::Sender<(String, Result<Vec<Entry>, String>)>,
+                  std::sync::mpsc::Receiver<(String, Result<Vec<Entry>, String>)>),
 }
 
 /// Where the browser stood in a local source, by names (rows survive a
@@ -627,6 +651,10 @@ impl Browser {
             idle: !cfg!(test),
             font: 1,
             stem_marks: Default::default(),
+            catalog: None,
+            cat_lists: Default::default(),
+            cat_asked: Default::default(),
+            cat_answers: std::sync::mpsc::channel(),
         };
         b.rebuild();
         b
@@ -662,6 +690,7 @@ impl Browser {
     /// frame or two later.
     pub fn prefetch_meta(&mut self) {
         self.poll_connect();
+        self.poll_catalog();
         let Some(db) = self.db.as_ref() else { return };
         let answers: Vec<_> = db.answers().collect();
         let arrived: Vec<_> = db.lists().collect();
@@ -762,6 +791,8 @@ impl Browser {
             Some(Loc::Link)  => "LINK".to_string(),
             Some(Loc::Connecting) => self.connecting.as_ref().map(|c| c.label.clone()).unwrap_or_else(|| "LINK".to_string()),
             Some(Loc::DbSearch(_)) => "SEARCH".to_string(),
+            Some(Loc::Catalog(id)) if id.is_empty() => self.catalog.as_ref().map_or_else(String::new, |c| c.name().to_string()),
+            Some(Loc::Catalog(_)) => self.names.last().cloned().unwrap_or_default(),
             Some(Loc::RbRoot) => match &self.rb_source {
                 Some(RbSource::Link(ip)) => format!("LINK  {ip}"),
                 _ => "REKORDBOX".to_string(),
@@ -832,6 +863,7 @@ impl Browser {
             }
             Load::Link { ip, .. } => linked(*ip, 3),
             Load::Db { ip, sd, .. } => linked(*ip, if *sd { 2 } else { 3 }),
+            Load::Catalog { .. } => (SourceTile::Catalog, None),
         }
     }
     pub fn previews_on(&self) -> bool { self.previews }
@@ -915,6 +947,7 @@ impl Browser {
             Some(loc @ (Loc::DbRoot | Loc::DbFolder(_) | Loc::DbPlaylist(_) | Loc::DbAllTracks | Loc::DbArtists | Loc::DbArtist(_)
                         | Loc::DbAlbums | Loc::DbAlbum(_) | Loc::DbFilenames | Loc::DbCat(..) | Loc::DbTree(_))) => self.db_list(loc),
             Some(Loc::DbSearch(_))    => Vec::new(),   // a cache key, never on the stack
+            Some(Loc::Catalog(id))    => self.catalog_entries(format!("list:{id}")),
             Some(Loc::Connecting)     => {
                 let text = match &self.connecting {
                     Some(Connecting { failed: Some(why), label, .. }) => format!("{label}: not answering ({why})"),
@@ -1443,6 +1476,61 @@ impl Browser {
     pub fn on_rb_history(&self) -> bool { matches!(self.stack.last(), Some(Loc::RbHistory)) }
 
     /// SEARCH: start (or restart) a search from where the browser is.
+    /// The platform's online catalogue: a SOURCE row, browsed like the others.
+    pub fn set_catalog(&mut self, c: std::rc::Rc<dyn crate::catalog::Catalog>) { self.catalog = Some(c); }
+
+    /// Browsing the online catalogue.
+    fn on_catalog(&self) -> bool { self.stack.iter().any(|l| matches!(l, Loc::Catalog(_))) }
+
+    /// A catalogue list's rows, by its key ("list:ID" or "search:TEXT"):
+    /// in if it has come, else asked for (once) with one row saying so; its
+    /// answer is taken a frame later (`poll_catalog`).
+    fn catalog_entries(&mut self, key: String) -> Vec<Entry> {
+        let note = |text: String| vec![Entry { name: text, is_dir: false, artist: None, bpm: None, key: None, art: None, kind: EntryKind::Unsupported }];
+        match self.cat_lists.get(&key) {
+            Some(Ok(rows)) if rows.is_empty() => return note("Nothing here".into()),
+            Some(Ok(rows)) => return rows.clone(),
+            Some(Err(why)) => return note(format!("Not answering ({why})")),
+            None => {}
+        }
+        let Some(cat) = self.catalog.clone() else { return Vec::new() };
+        if self.cat_asked.insert(key.clone()) {
+            let tx = self.cat_answers.0.clone();
+            let k = key.clone();
+            let track_rows = |ts: Vec<crate::catalog::CatalogTrack>| ts.into_iter().map(catalog_track_entry).collect::<Vec<_>>();
+            match key.split_once(':') {
+                Some(("search", q)) => cat.search(q, Box::new(move |r| { let _ = tx.send((k, r.map(track_rows))); })),
+                Some((_, id)) => cat.list(id, Box::new(move |r| {
+                    let _ = tx.send((k, r.map(|l| match l {
+                        crate::catalog::CatalogList::Folders(fs) => fs.into_iter().map(|(id, label)| Entry {
+                            name: label, is_dir: true, artist: None, bpm: None, key: None, art: None, kind: EntryKind::Descend(Loc::Catalog(id)),
+                        }).collect(),
+                        crate::catalog::CatalogList::Tracks(ts) => track_rows(ts),
+                    })));
+                })),
+                None => {}
+            }
+        }
+        note("Loading…".into())
+    }
+
+    /// Catalogue answers that have come: kept, and the list on screen
+    /// redrawn if it was one of them.
+    fn poll_catalog(&mut self) {
+        let mut arrived = false;
+        while let Ok((key, rows)) = self.cat_answers.1.try_recv() {
+            if let Err(e) = &rows { log::warn!("{}: {key}: {e}", self.catalog.as_ref().map_or("catalog", |c| c.name())); }
+            self.cat_asked.remove(&key);
+            self.cat_lists.insert(key, rows);
+            arrived = true;
+        }
+        if arrived && self.on_catalog() {
+            let sel = self.selected;
+            self.rebuild();
+            self.selected = sel.min(self.entries.len().saturating_sub(1));
+        }
+    }
+
     pub fn begin_search(&mut self) {
         self.playlist_only = false;
         self.cat_focus = false;
@@ -1471,6 +1559,11 @@ impl Browser {
             return self.rb_track_entries(|e| e.tracks.iter()
                 .filter(|t| t.title.to_lowercase().contains(&q) || t.artist.to_lowercase().contains(&q))
                 .collect());
+        }
+        // The online catalogue: its own search.
+        if self.on_catalog() {
+            if q.chars().count() < 2 { return Vec::new(); }
+            return self.catalog_entries(format!("search:{}", self.search_query));
         }
         // A linked player's library: its own search.
         if self.db.is_some() && self.stack.iter().any(|l| matches!(l, Loc::DbRoot | Loc::DbFolder(_) | Loc::DbCat(..) | Loc::DbAllTracks)) {
@@ -1684,6 +1777,9 @@ impl Browser {
             let info = player.zip(slot).and_then(|(p, sl)| self.link.media(p).into_iter().find(|m| m.slot == sl));
             out.push(SourceRow { kind: SourceKind::Link, label, player, path: None, ip, rekordbox, info });
         }
+        if let Some(c) = &self.catalog {
+            out.push(SourceRow { kind: SourceKind::Catalog, label: c.name().to_string(), player: None, path: None, ip: None, rekordbox: false, info: None });
+        }
         out
     }
 
@@ -1717,6 +1813,11 @@ impl Browser {
                     self.rebuild();
                     self.open_rb_category(0);
                 }
+                true
+            }
+            SourceKind::Catalog => {
+                self.stack.push(Loc::Catalog(String::new()));
+                self.rebuild();
                 true
             }
             SourceKind::Link => {
@@ -1782,6 +1883,7 @@ impl Browser {
     /// Which kind of source is being browsed, for the header tile.
     pub fn source_kind(&self) -> SourceTile {
         if self.idle { return SourceTile::None; }
+        if self.on_catalog() { return SourceTile::Catalog; }
         if self.stack.iter().any(|l| matches!(l, Loc::Link | Loc::DbRoot)) || matches!(&self.rb_source, Some(RbSource::Link(_))) && self.stack.iter().any(|l| matches!(l, Loc::RbRoot)) {
             return SourceTile::Link;
         }
@@ -3106,5 +3208,88 @@ mod link_browse_tests {
         b.prefetch_meta();
         assert!(!b.connecting());
         assert_eq!(names(&b), before);
+    }
+}
+
+/// The platform's online catalogue as a SOURCE (`crate::catalog`).
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use crate::catalog::{Catalog, CatalogList, CatalogTrack, Done};
+    use std::rc::Rc;
+
+    /// A catalogue that answers at once: GENRES at the top, two tracks in
+    /// each genre, and search by title.
+    struct Fake;
+    fn track(id: &str, title: &str) -> CatalogTrack {
+        CatalogTrack { id: id.into(), title: title.into(), artist: "DJ Test".into(), bpm: Some(128.0), key: Some("A minor".into()), genre: Some("House".into()) }
+    }
+    impl Catalog for Fake {
+        fn name(&self) -> &str { "FAKE" }
+        fn list(&self, id: &str, done: Done<CatalogList>) {
+            done(Ok(match id {
+                "" => CatalogList::Folders(vec![("house".into(), "HOUSE".into()), ("techno".into(), "TECHNO".into())]),
+                g => CatalogList::Tracks(vec![track(&format!("{g}-1"), "Alpha"), track(&format!("{g}-2"), "Beta")]),
+            }))
+        }
+        fn search(&self, q: &str, done: Done<Vec<CatalogTrack>>) {
+            done(Ok(vec![track("s1", "Alpha"), track("s2", "Beta")].into_iter().filter(|t| t.title.to_lowercase().contains(&q.to_lowercase())).collect()))
+        }
+        fn fetch(&self, _id: &str, done: Done<Vec<u8>>) { done(Ok(Vec::new())) }
+    }
+
+    fn browser() -> Browser {
+        let dir = tempfile::tempdir().unwrap();
+        Browser::new(dir.path(), LinkState::new(4))
+    }
+
+    /// Without a catalogue (the native apps) the SOURCE screen is as it was.
+    #[test]
+    fn no_catalogue_no_source_row() {
+        assert!(browser().sources().iter().all(|r| r.kind != SourceKind::Catalog));
+    }
+
+    /// With one: its row, its categories, a genre's tracks with BPM and key
+    /// (each a frame after it is opened), and a track loads from it.
+    #[test]
+    fn a_catalogue_browses_like_a_source() {
+        let mut b = browser();
+        b.set_catalog(Rc::new(Fake));
+        let rows = b.sources();
+        let i = rows.iter().position(|r| r.kind == SourceKind::Catalog).expect("a FAKE row");
+        assert_eq!(rows[i].label, "FAKE");
+        assert!(b.open_source(i));
+        assert_eq!(b.source_kind(), SourceTile::Catalog);
+        assert_eq!(b.entries()[0].name, "Loading…", "asked; the answer comes a frame later");
+        b.prefetch_meta();
+        assert_eq!(b.entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["HOUSE", "TECHNO"]);
+        assert_eq!(b.title(), "FAKE");
+        b.selected = 1;
+        assert!(matches!(b.enter(), Enter::Folder));
+        b.prefetch_meta();
+        assert_eq!(b.title(), "TECHNO");
+        let e = &b.entries()[0];
+        assert_eq!((e.name.as_str(), e.bpm, e.key.as_deref()), ("Alpha", Some(128.0), Some("A minor")));
+        match b.enter() {
+            Enter::Track(l @ Load::Catalog { .. }) => {
+                assert_eq!(l, Load::Catalog { id: "techno-1".into(), title: "Alpha".into(), artist: "DJ Test".into() });
+                assert_eq!(b.load_tile(&l).0, SourceTile::Catalog);
+            }
+            _ => panic!("a catalogue track"),
+        }
+    }
+
+    /// SEARCH inside the catalogue asks the catalogue.
+    #[test]
+    fn search_in_a_catalogue_asks_it() {
+        let mut b = browser();
+        b.set_catalog(Rc::new(Fake));
+        let i = b.sources().iter().position(|r| r.kind == SourceKind::Catalog).unwrap();
+        b.open_source(i);
+        b.prefetch_meta();
+        b.begin_search();
+        b.set_search_query("be".into());
+        b.prefetch_meta();
+        assert_eq!(b.entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Beta"]);
     }
 }

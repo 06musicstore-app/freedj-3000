@@ -9,6 +9,7 @@
 
 mod audio;
 mod audio_cpal;
+pub mod catalog;
 mod audio_out;
 mod spawn;
 mod dvs;
@@ -359,6 +360,8 @@ fn track_ref(load: &Load, link: &prodj::LinkState) -> Option<opendeck_link::prod
             id: *id,
         }),
         Load::Link { ip, id, .. } => Some(TrackRef { player: link.peer_player(*ip)?, slot: 3, kind: 1, id: *id }),
+        // Not a track any player on LINK can look up.
+        Load::Catalog { .. } => None,
     }
 }
 
@@ -967,6 +970,9 @@ struct DeckApp {
     /// A renderer still being made (a browser's GPU answers later); taken
     /// by the next event (see `install_renderer`).
     pending_renderer: Rc<RefCell<Option<Result<WgpuRenderer>>>>,
+    /// The platform's online catalogue (`catalog`), and where a track
+    /// fetched from it is handed back as `Event::LoadData`.
+    catalog:     Option<(std::rc::Rc<dyn catalog::Catalog>, mpsc::Sender<Event>)>,
     /// How this platform drives a future, and dresses a new window.
     run_future:  fn(LocalFuture),
     window_attrs: fn(WindowAttributes) -> WindowAttributes,
@@ -1368,6 +1374,7 @@ impl DeckApp {
             host:        None,
             renderer:    None,
             pending_renderer: Default::default(),
+            catalog:     None,
             run_future:  Platform::native().run_future,
             window_attrs: |a| a,
             egui_ctx:    egui::Context::default(),
@@ -2831,6 +2838,7 @@ impl DeckApp {
             Load::Local { path, analyze } => self.load_track(&path, analyze.as_deref()),
             Load::Link { ip, rel_path, analyze_rel, .. } => self.load_track_link(ip, &rel_path, &analyze_rel),
             Load::Db { ip, id, title, rekordbox, sd } => self.load_track_db(ip, id, &title, rekordbox, sd),
+            Load::Catalog { id, title, artist } => self.load_catalog(&id, &title, &artist),
         }
     }
 
@@ -2856,6 +2864,21 @@ impl DeckApp {
             .or_else(|| cached.as_ref().and_then(|a| Self::grid_from_analysis(a, prep.deck_sr, prep.deck_ch)));
         let name = path.display().to_string();
         prep.stream(name, path, dec, grid_cue, t0, tx, Some(cached))
+    }
+
+    /// Load a track from the online catalogue: fetched whole by the
+    /// platform, then handed back as `Event::LoadData` and loaded as bytes.
+    fn load_catalog(&mut self, id: &str, title: &str, artist: &str) -> Result<()> {
+        let Some((cat, tx)) = self.catalog.clone() else { bail!("no catalogue on this platform") };
+        let shown = if artist.is_empty() { title.to_string() } else { format!("{artist} - {title}") };
+        let name = format!("{}.{}", shown.replace(['/', '\\'], "-"), cat.extension());
+        log::info!("{}: fetching {name:?}", cat.name());
+        let source = cat.name().to_string();
+        cat.fetch(id, Box::new(move |r| match r {
+            Ok(data) => { let _ = tx.send(Event::LoadData { name, data: TrackData(data), play: false }); }
+            Err(e) => log::warn!("{source}: {name}: {e}"),
+        }));
+        Ok(())
     }
 
     /// Load a track from its bytes (`Event::LoadData`): decoded on a loader
@@ -5664,6 +5687,9 @@ pub struct Platform {
     /// Filled with the deck's event sender once it exists, for a platform
     /// that feeds it events of its own (a browser loading a track).
     pub events:     Option<EventSlot>,
+    /// A music catalogue online, as a SOURCE row (`catalog`); the native
+    /// apps have none.
+    pub catalog:    Option<std::rc::Rc<dyn catalog::Catalog>>,
 }
 
 /// Where a deck's event sender is left for whoever drives it from outside.
@@ -5671,7 +5697,7 @@ pub type EventSlot = Arc<Mutex<Option<mpsc::Sender<Event>>>>;
 
 impl Platform {
     pub fn native() -> Platform {
-        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None }
+        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None, catalog: None }
     }
 }
 
@@ -5860,6 +5886,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     let (event_tx, event_rx) = mpsc::channel::<Event>();
     if let Some(h) = &cfg.host { *h.events.lock().unwrap() = Some(event_tx.clone()); }
     if let Some(slot) = &platform.events { *slot.lock().unwrap() = Some(event_tx.clone()); }
+    let catalog_tx = event_tx.clone();
     let indicators = Arc::new(surface::Indicators::default());
     let deck = if deck_channel == 0 { surface::config::Deck::A } else { surface::config::Deck::B };
     log::info!("controller: deck {deck:?}");
@@ -5871,6 +5898,10 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     app.spawn = platform.spawn;
     app.run_future = platform.run_future;
     app.window_attrs = platform.window;
+    if let Some(c) = platform.catalog {
+        app.browser.set_catalog(std::rc::Rc::clone(&c));
+        app.catalog = Some((c, catalog_tx));
+    }
     app.tile = cfg.host.as_ref().and_then(|h| h.tile);
     app.dvs_device = cfg.host.is_none();
     // Dev / bench: OPENDECK_DVS=abs|rel|int turns DVS on for this run (not saved).
@@ -6927,6 +6958,37 @@ mod load_off_frame_tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(d.audio.len(), SR as usize * 6 * 2, "the whole new track");
+    }
+
+    /// A catalogue track (`Load::Catalog`): the platform fetches it and
+    /// hands it back as `Event::LoadData`, which loads it like any bytes.
+    #[test]
+    fn a_catalogue_track_is_fetched_and_loaded() {
+        struct Wav(Vec<u8>);
+        impl crate::catalog::Catalog for Wav {
+            fn name(&self) -> &str { "TEST" }
+            fn list(&self, _: &str, done: crate::catalog::Done<crate::catalog::CatalogList>) { done(Err("none".into())) }
+            fn search(&self, _: &str, done: crate::catalog::Done<Vec<crate::catalog::CatalogTrack>>) { done(Ok(Vec::new())) }
+            fn fetch(&self, _: &str, done: crate::catalog::Done<Vec<u8>>) { done(Ok(self.0.clone())) }
+            fn extension(&self) -> &str { "wav" }
+        }
+        let mut d = deck(2.0);
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("t.wav");
+        super::stream_load_tests::wav(&wav, SR, 3.0, 0.0);
+        let (tx, rx) = mpsc::channel();
+        d.catalog = Some((std::rc::Rc::new(Wav(std::fs::read(&wav).unwrap())), tx));
+        d.load_selected(crate::browser::Load::Catalog { id: "x".into(), title: "Song".into(), artist: "Artist".into() });
+        let ev = rx.try_recv().expect("the fetched track comes back as an event");
+        assert!(matches!(&ev, Event::LoadData { name, .. } if name == "Artist - Song.wav"));
+        d.apply(ev);
+        let t0 = Instant::now();
+        while d.loading.is_some() || d.fetch_rx.is_some() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the load never came in");
+            d.poll_fetch();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(d.audio.len(), SR as usize * 3 * 2, "the whole track");
     }
 
     /// A track handed over as bytes (a browser has no files) loads like a

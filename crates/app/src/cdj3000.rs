@@ -1640,7 +1640,7 @@ static SOURCE_BADGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 static LOADED_TILE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn pack(b: Option<(u8, u8)>, kind: crate::browser::SourceTile) -> u32 {
     use crate::browser::SourceTile as K;
-    let k = match kind { K::None => 0u32, K::Folder => 1, K::Usb => 2, K::Link => 3 };
+    let k = match kind { K::None => 0u32, K::Folder => 1, K::Usb => 2, K::Link => 3, K::Catalog => 4 };
     k << 24 | b.map_or(0, |(p, c)| 1 << 16 | (p as u32) << 8 | c as u32)
 }
 pub fn set_source_badge(b: Option<(u8, u8)>, kind: crate::browser::SourceTile) {
@@ -1654,7 +1654,7 @@ fn cached_tile() -> Tile { unpack(SOURCE_BADGE.load(std::sync::atomic::Ordering:
 fn loaded_tile() -> Tile { unpack(LOADED_TILE.load(std::sync::atomic::Ordering::Relaxed)) }
 fn unpack(v: u32) -> Tile {
     use crate::browser::SourceTile as K;
-    let kind = match v >> 24 { 1 => K::Folder, 2 => K::Usb, 3 => K::Link, _ => K::None };
+    let kind = match v >> 24 { 1 => K::Folder, 2 => K::Usb, 3 => K::Link, 4 => K::Catalog, _ => K::None };
     Tile { kind, badge: (v >> 16 & 0xff != 0).then_some((((v >> 8) & 0xff) as u8, (v & 0xff) as u8)) }
 }
 /// What the source tile shows.
@@ -1684,8 +1684,9 @@ fn draw_source_tile(ui: &Ui, _snap: &DeckSnapshot, s: Rect, t: Tile, u: f32) {
         outline(ui, bd, TEXT, u);
         label(ui, bd.center(), Align2::CENTER_CENTER, n, 15.0, u, TEXT);
     }
-    label(ui, Pos2::new(s.center().x, s.min.y + 66.0 * u), Align2::CENTER_CENTER, if t.kind == K::Link { "LINK" } else { "USB" }, 18.0, u, TEXT);
-    label(ui, Pos2::new(s.center().x, s.min.y + 38.0 * u), Align2::CENTER_CENTER, "▣", 24.0, u, TEXT);
+    let (name, glyph) = match t.kind { K::Link => ("LINK", "▣"), K::Catalog => ("ONLINE", "♪"), _ => ("USB", "▣") };
+    label(ui, Pos2::new(s.center().x, s.min.y + 66.0 * u), Align2::CENTER_CENTER, name, 18.0, u, TEXT);
+    label(ui, Pos2::new(s.center().x, s.min.y + 38.0 * u), Align2::CENTER_CENTER, glyph, 24.0, u, TEXT);
 }
 
 fn draw_list_header(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, title: &str, folder_icon: bool, tile: Tile, u: f32, out: &mut Vec<Event>) {
@@ -1867,11 +1868,12 @@ fn draw_source(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, b: &Browser, cursor: 
         let tile = Rect::from_min_max(at(0.0, y), at(90.0, bottom));
         p.rect_filled(if sel { tile.shrink(2.0 * u) } else { tile }, 0.0, r.info.as_ref().and_then(|i| stick_color(i.color)).unwrap_or(SOURCE_TILE));
         let c = Pos2::new(tile.center().x, tile.min.y + 33.0 * u);
-        let kind = match r.kind { SourceKind::Local => "FOLDER", SourceKind::Usb => "USB", SourceKind::Link if r.rekordbox => "PC", SourceKind::Link => "LINK" };
+        let kind = match r.kind { SourceKind::Local => "FOLDER", SourceKind::Usb => "USB", SourceKind::Link if r.rekordbox => "PC", SourceKind::Link => "LINK", SourceKind::Catalog => "ONLINE" };
         match r.kind {
             SourceKind::Local => folder(ui, c, u * 1.2, TEXT),
             SourceKind::Usb => usb_icon(ui, c, u),
             SourceKind::Link => { label(ui, c, Align2::CENTER_CENTER, "▣", 24.0, u, TEXT); }
+            SourceKind::Catalog => { label(ui, c, Align2::CENTER_CENTER, "♪", 24.0, u, TEXT); }
         }
         label(ui, Pos2::new(tile.center().x, tile.min.y + 64.0 * u), Align2::CENTER_CENTER, kind, 17.0, u, TEXT);
         if let Some(n) = r.player {
@@ -1968,6 +1970,7 @@ fn load_title(ctx: &egui::Context, l: &crate::browser::Load) -> (String, Option<
         }
         Load::Link { rel_path, .. } => (stem(std::path::Path::new(rel_path)), None),
         Load::Db { title, .. } => (title.clone(), None),
+        Load::Catalog { title, .. } => (title.clone(), None),
     }
 }
 
