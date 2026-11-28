@@ -47,7 +47,8 @@
     // its glue load fresh, never one half from the browser's cache (an old
     // module under new glue drew nothing).  Locally it stays as written.
     const build = "__BUILD__";
-    const { default: init, set_controls } = await import(`./pkg/opendeck_web.js?v=${build}`);
+    // The loaded build's set_controls (below picks the build).
+    let set_controls = () => {};
 
     // CONTROLS on or off: ?controls=0 / 1, else as last left, else on.
     // The page keeps the state and sets the deck to it (never flips it),
@@ -70,10 +71,55 @@
       if (e.code === "KeyF" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== button) { on = !on; show(); }
     }, true);
 
-    // The deck reads its starting state from here (init never returns:
-    // winit leaves its start by throwing, so nothing after it would run).
+    // The deck reads its starting state from here.
     window.opendeckControls = on;
-    init({ module_or_path: `./pkg/opendeck_web_bg.wasm?v=${build}` });
+
+    globalThis.opendeckBuild = build.startsWith("__") ? "" : build;
+
+    // The threaded build (jobs on workers, the sound in an AudioWorklet)
+    // needs the page cross-origin isolated. Where the host can't send the
+    // headers (GitHub Pages), sw.js adds them: register it and reload once,
+    // now that it answers for the page. A browser without service workers,
+    // or one that still isn't isolated after the reload, runs the plain
+    // one-thread build.
+    const isolated = self.crossOriginIsolated === true;
+    const tried = "opendeck-isolation-tried";
+    if (isolated) {
+      sessionStorage.removeItem(tried);
+    } else if ("serviceWorker" in navigator && window.isSecureContext && !sessionStorage.getItem(tried)) {
+      sessionStorage.setItem(tried, "1");
+      try {
+        await navigator.serviceWorker.register("./sw.js");
+        await navigator.serviceWorker.ready;
+        location.reload();
+        await new Promise(() => {});   // the reload takes over
+      } catch (e) {
+        console.warn("no service worker for cross-origin isolation; one thread", e);
+      }
+    }
+
+    async function load(pkg) {
+      const glue = new URL(`./${pkg}/opendeck_web.js?v=${build}`, location.href).href;
+      globalThis.opendeckGlue = glue;
+      const mod = await import(glue);
+      set_controls = mod.set_controls;
+      const init = mod.default;
+      try {
+        await init({ module_or_path: `./${pkg}/opendeck_web_bg.wasm?v=${build}` });
+      } catch (e) {
+        // winit hands the page its event loop by throwing this, once the
+        // deck is up: success, not a failure to fall back from.
+        if (!String(e?.message ?? e).includes("Using exceptions for control flow")) throw e;
+      }
+    }
+    // ?threads=0: the plain build even where the threaded one could run.
+    const threads = new URLSearchParams(location.search).get("threads") !== "0";
+    if (threads && isolated && typeof SharedArrayBuffer !== "undefined") {
+      try { await load("pkg-mt"); }
+      catch (e) { console.warn("threaded build failed; one thread", e); await load("pkg"); }
+    } else {
+      await load("pkg");
+    }
   </script>
 </body>
 </html>

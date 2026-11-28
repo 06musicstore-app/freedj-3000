@@ -2,14 +2,25 @@
 //!
 //! The deck is the same `opendeck-app` the desktop runs; this crate is the
 //! platform under it ([`opendeck_app::Platform`]): its sound goes out
-//! through Web Audio ([`audio`]), its background jobs run on the page's
-//! event loop, its renderer is made when the browser's GPU answers, and its
-//! window is a canvas on the page.  Built with `make web` (see www/).
+//! through Web Audio ([`audio`]), its background jobs run on Web Workers
+//! or the page's event loop (below), its renderer is made when the
+//! browser's GPU answers, and its window is a canvas on the page.  Built with `make web` (see www/).
+//!
+//! Two builds of it: the threaded one (wasm atomics; `make web` builds it
+//! into `pkg-mt`), used where the page is cross-origin isolated, runs the
+//! background jobs on Web Workers ([`workers`]) and the sound in an
+//! AudioWorklet ([`worklet`]), all on one shared memory; the plain one
+//! (`pkg`), for a page that isn't, runs both on the page's thread. The page
+//! picks (index.html). Only this crate knows the difference.
 
 #![cfg(target_arch = "wasm32")]
 
 mod audio;
 mod audius;
+#[cfg(target_feature = "atomics")]
+mod workers;
+#[cfg(target_feature = "atomics")]
+mod worklet;
 
 use opendeck_app::{Config, Event, EventSlot, Platform, Spawn, TrackData, UiEvent};
 use std::cell::{Cell, RefCell};
@@ -18,8 +29,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use winit::platform::web::WindowAttributesExtWebSys;
 
-/// Background jobs, on the page's event loop: there is one thread here,
-/// so a job runs after the frame that started it, not beside it.
+/// Background jobs in the plain build, on the page's event loop: there is
+/// one thread, so a job runs after the frame that started it, not beside it.
+#[allow(dead_code)]   // the threaded build runs jobs on workers
 struct PageJobs;
 
 impl Spawn for PageJobs {
@@ -48,11 +60,21 @@ pub fn set_controls(on: bool) {
     }
 }
 
+/// Where background jobs run: Web Workers in the threaded build (two kept
+/// warm, more as jobs need them), the page's event loop in the plain one.
+#[cfg(target_feature = "atomics")]
+fn jobs() -> Arc<dyn Spawn> { Arc::new(workers::Workers::new(2)) }
+#[cfg(not(target_feature = "atomics"))]
+fn jobs() -> Arc<dyn Spawn> { Arc::new(PageJobs) }
+
 #[wasm_bindgen(start)]
 pub fn start() {
+    // The threaded build's workers and worklet instantiate this module too:
+    // the deck starts on the page's thread only.
+    if js_sys::global().dyn_into::<web_sys::Window>().is_err() { return; }
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Info);
-    log::info!("OpenDeck in the browser");
+    log::info!("OpenDeck in the browser ({})", if cfg!(target_feature = "atomics") { "threaded: jobs on workers, sound in an AudioWorklet" } else { "one thread" });
 
     let cfg = Config {
         track: None,
@@ -78,7 +100,7 @@ pub fn start() {
     }
     let platform = Platform {
         audio_out: Some(Box::new(audio::WebAudioOut::new())),
-        spawn: Arc::new(PageJobs),
+        spawn: jobs(),
         run_future: |f| wasm_bindgen_futures::spawn_local(f),
         window: |a| a.with_append(true).with_prevent_default(true).with_focusable(true),
         events: Some(Arc::clone(&events)),

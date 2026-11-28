@@ -111,14 +111,24 @@ pub(crate) fn primary_backends_only() { PRIMARY_ONLY.store(true, std::sync::atom
 /// crashing in the NVIDIA driver (two decks hosted in Overdeck, SIGSEGV in
 /// destroy_swapchain; one deck, or the GL backend, was fine).
 fn instance() -> &'static wgpu::Instance {
-    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-    INSTANCE.get_or_init(|| wgpu::Instance::new(wgpu::InstanceDescriptor {
+    static INSTANCE: std::sync::OnceLock<OneInstance> = std::sync::OnceLock::new();
+    &INSTANCE.get_or_init(|| OneInstance(wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends:              backends(),
         dx12_shader_compiler:  wgpu::Dx12Compiler::default(),
         gles_minor_version:    wgpu::Gles3MinorVersion::Automatic,
         flags:                 wgpu::InstanceFlags::default(),
-    }))
+    }))).0
 }
+
+/// The instance, held in a static.
+struct OneInstance(wgpu::Instance);
+// SAFETY: natively wgpu::Instance is Send + Sync already, so this adds
+// nothing. In a threaded browser build (atomics) wgpu marks its WebGPU
+// objects neither, as they belong to the page's thread; and only the page's
+// thread makes a renderer (the canvas and the GPU are there), so the
+// instance is never touched from another thread.
+unsafe impl Send for OneInstance {}
+unsafe impl Sync for OneInstance {}
 
 /// The backends to ask for: WGPU_BACKEND if set (the CDJ-3000 emulator
 /// needs GL), else the primary ones in a plugin host, else all.
@@ -445,7 +455,9 @@ impl WgpuRenderer {
                 None,
             )
             .await
-            .context("failed to get GPU device")?;
+            // A message, not the error: in a threaded browser build wgpu's
+            // error is not Send, which anyhow's context wants.
+            .map_err(|e| anyhow::anyhow!("failed to get GPU device: {e}"))?;
 
         // ── Surface configuration ─────────────────────────────────────────────
         // Off-screen: no surface to ask, so a format of our own (RGBA, what

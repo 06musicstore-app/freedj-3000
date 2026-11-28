@@ -80,9 +80,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # rust-toolchain.toml lists wasm32-unknown-unknown.
-      - name: Set up Rust toolchain
-        run: rustup show
+      # rust-toolchain.toml lists wasm32-unknown-unknown. The threaded
+      # build needs the nightly crates/web/build.sh names, with rust-src.
+      - name: Set up Rust toolchains
+        run: |
+          rustup show
+          NIGHTLY=$(sed -n 's/^NIGHTLY="${OPENDECK_NIGHTLY:-\(.*\)}"$/\1/p' crates/web/build.sh)
+          echo "nightly: $NIGHTLY"
+          rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src --target wasm32-unknown-unknown
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
@@ -94,22 +99,26 @@ jobs:
         with:
           tool: wasm-pack
 
-      # Release build, then wasm-opt (options in crates/web/Cargo.toml).
+      # Both builds (one thread, threaded), release, then wasm-opt (options
+      # in crates/web/Cargo.toml).
       - name: Build the web version
-        run: wasm-pack build crates/web --target web --release --out-dir www/pkg --no-typescript
+        run: crates/web/build.sh --release
 
       # The page, the module and its glue, and the demo track the page loads
       # at startup (demo.mp3, as `make web-serve` links it).
       - name: Assemble the site
         run: |
-          mkdir -p site/pkg
-          cp crates/web/www/index.html site/
-          cp crates/web/www/pkg/opendeck_web.js crates/web/www/pkg/opendeck_web_bg.wasm site/pkg/
+          mkdir -p site/pkg site/pkg-mt
+          cp crates/web/www/{index.html,sw.js,worker.js,worklet.js,worklet-polyfill.js} site/
+          for p in pkg pkg-mt; do
+            cp crates/web/www/$p/opendeck_web.js crates/web/www/$p/opendeck_web_bg.wasm site/$p/
+          done
           cp amplificate.mp3 site/demo.mp3
-          # Stamp the commit into the page's module URLs (cache busting).
-          sed -i "s/__BUILD__/${GITHUB_SHA::7}/" site/index.html
-          grep -c "${GITHUB_SHA::7}" site/index.html
-          ls -la site site/pkg
+          # Stamp the commit into the module URLs (cache busting): the page's,
+          # and the worklet's (which can't take it at run time).
+          sed -i "s/__BUILD__/${GITHUB_SHA::7}/" site/index.html site/worklet.js
+          grep -c "${GITHUB_SHA::7}" site/index.html site/worklet.js
+          ls -la site site/pkg site/pkg-mt
 
       - name: Upload the site for Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

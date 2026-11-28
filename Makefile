@@ -90,12 +90,10 @@ reaper-routine: plugin ## REAPER: a beat-juggle and scratch routine on two decks
 	mkdir -p $(REAPER_FX) && cp tools/reaper/opendeck_xfader.jsfx $(REAPER_FX)/
 	OPENDECK_TRACK="$$(realpath -m "$(TRACK)")" OPENDECK_BPM=$(or $(BPM),130) $(REAPER_BIN) -new $(CURDIR)/tools/reaper/opendeck_routine.lua
 
-# The browser build: wasm-pack (cargo install wasm-pack) with rustup's
-# toolchain, which carries the wasm32 target (a Homebrew rustc doesn't).
-WEB_TC ?= $(HOME)/.rustup/toolchains/stable-$(shell rustc -vV | sed -n 's/host: //p')
+# The browser build: its one-thread and threaded builds (crates/web/build.sh
+# says what each needs: wasm-pack, rustup's stable and a dated nightly).
 web: ## Build the browser version into crates/web/www (then: make web-serve)
-	PATH=$(WEB_TC)/bin:$$PATH DYLD_FALLBACK_LIBRARY_PATH=$(WEB_TC)/lib CARGO_TARGET_DIR=$(CURDIR)/target/wasm \
-	  wasm-pack build crates/web --target web --dev --out-dir www/pkg --no-typescript
+	crates/web/build.sh --dev
 
 DEMO ?= amplificate.mp3
 web-serve: web ## Serve the browser version at http://127.0.0.1:8765 with DEMO loaded (Chrome / Edge / Safari: needs WebGPU)
