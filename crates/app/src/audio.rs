@@ -456,6 +456,13 @@ impl AudioHandle {
 
     /// Everything after the output is chosen.
     fn start(initial: Option<(Vec<f32>, u32, usize)>, tags: TrackTags, out: Box<dyn AudioOut>) -> Result<Self> {
+        let Format { sample_rate, channels } = out.format();
+        Self::start_ring(initial, tags, out, ring_samples(sample_rate, channels))
+    }
+
+    /// `start` with the ring `ring_len` samples long (OPENDECK_RING_MS's, or
+    /// a test's).
+    fn start_ring(initial: Option<(Vec<f32>, u32, usize)>, tags: TrackTags, out: Box<dyn AudioOut>, ring_len: usize) -> Result<Self> {
         let Format { sample_rate: device_sr, channels: device_ch } = out.format();
         // ── 1. Initial track, or an empty deck.  Empty takes the device rate, in stereo
         //       and starts paused; the processor idles until a track loads. ─────
@@ -500,7 +507,6 @@ impl AudioHandle {
         };
 
         // ── 4. Ring buffer ─────────────────────────────────────────────────────
-        let ring_len = ring_samples(device_sr, device_ch);
         if ring_len != RING_BUFFER_SAMPLES { log::info!("audio ring: {} samples ({:.0} ms)", ring_len, ring_len as f64 / device_ch as f64 / device_sr as f64 * 1000.0); }
         let (producer, consumer) = rtrb::RingBuffer::<f32>::new(ring_len);
         let stats = Arc::new(AudioStats::default());
@@ -2122,7 +2128,9 @@ impl Processor {
         // hears is that minus everything still queued: the ring buffer plus the
         // stretcher's internal latency.  Expressed in source samples so the UI
         // can subtract it directly.
-        let ring_out_frames = (RING_BUFFER_SAMPLES - self.producer.slots()) / device_ch;
+        // What the ring holds now, whatever its length (OPENDECK_RING_MS): the
+        // default length here underflowed once the ring was longer.
+        let ring_out_frames = self.queued() / device_ch;
         let src_frames_ahead =
             (ring_out_frames as f32 * spd) as u64 + self.held.round() as u64;
         self.in_flight.store(src_frames_ahead * file_ch as u64, Ordering::Relaxed);
@@ -2405,6 +2413,30 @@ mod output_gain_tests {
 #[cfg(test)]
 mod back_pressure_tests {
     use super::*;
+
+    /// A ring longer than the default (OPENDECK_RING_MS, for a board slow
+    /// to wake the processor): what is queued is read off that ring. It was
+    /// read off the default length, which underflowed (a panic in a debug
+    /// build) once more than 8 192 slots were free, and was wrong besides.
+    #[test]
+    fn a_longer_ring_reports_what_it_holds() {
+        let sr = 48_000;
+        let ring = 4 * RING_BUFFER_SAMPLES;
+        let h = AudioHandle::start_ring(Some((vec![0.1f32; sr as usize * 2 * 6], sr, 2)), TrackTags::default(),
+                                        Box::new(PacedOut::realtime(sr)), ring).unwrap();
+        h.set_playing(true);
+        std::thread::sleep(Duration::from_millis(200));
+        let p0 = h.position.load(Ordering::Relaxed);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(10));
+            let ahead = h.in_flight.load(Ordering::Relaxed) as usize;
+            // The ring's frames, at 1x one source frame each, plus the stretcher's few.
+            assert!(ahead < ring + 2 * 48_000, "in_flight {ahead}: wrapped");
+        }
+        // The processor is alive: it panicked on the underflow, on its own
+        // thread, and the deck went quiet.
+        assert!(h.position.load(Ordering::Relaxed) > p0, "still playing");
+    }
 
     /// At normal speed the processor waits for room for two blocks, not the
     /// 0.25x worst case, so the ring fills far enough for an ALSA device that
