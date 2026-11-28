@@ -12,7 +12,9 @@ All notable changes to this project will be documented in this file.
   hood tilted 9°) whose skirt comes down 1/4" over the bottom's lip. Screw
   bosses stand up from the floor to meet inserts in bosses hanging from
   the top, and the jog's carrier screws up to four posts under the deck.
-  Every part fits a 256 mm bed; `make mini7` checks the fit.
+  Both shells print in two halves joined by the big decks' tongue and
+  groove (the bottom's runs across the floor and up both walls). Every
+  part fits a 256 mm bed; `make mini7` checks the fit.
 - DVS in a plugin host: the plugin has a stereo audio input, and with
   MENU → DVS on, the timecode on that input plays the deck. The host owns
   the interface, so each hosted deck can take its own input pair (for

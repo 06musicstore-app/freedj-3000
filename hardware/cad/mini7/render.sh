@@ -18,3 +18,4 @@ r under     build/mini7_under.glb    --res 1600 --resy 1100 --az 150 --el 38 --d
 r cutaway   build/mini7_cutaway.glb  --res 1600 --resy 1000 --az 72  --el 18 --dist 2.7
 r exploded  build/mini7_exploded.glb --res 1300 --resy 1600 --az 32  --el 22 --dist 3.0
 r overlap   build/mini7_cutaway.glb  --res 1400 --resy 1000 --az 80  --el 8  --dist 0.6 --target 0.114,0.012,0.036 --lens 70
+r seam      build/mini7_seam.glb     --res 1600 --resy 1200 --az -55 --el 22 --dist 3.6

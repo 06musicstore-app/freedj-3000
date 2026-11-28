@@ -16,6 +16,8 @@ of the screen hood, plus 7 mm feet. Every part fits a **256 × 256 bed**.
 | Underneath: the four feet, the grip, the shell screws in their counterbores, the floor's seam. | The top's skirt coming down 1/4" over the bottom shell's lip. |
 | ![cutaway](renders/cutaway.jpg) | ![exploded](renders/exploded.jpg) |
 | Cut through the jog: the ring and carrier hanging from the deck on four posts, the Pi under the hood. | |
+| ![seam](renders/seam.jpg) | |
+| Both seams pulled apart: the tongues on the back halves, the grooves in the front halves. | |
 
 ## The shell
 
@@ -61,8 +63,10 @@ up through the foot into an insert in a pad on the floor.
 - **Top:** splits at the hood's foot (`Y_SEAM`, 178 mm), where the contour
   already breaks. It uses deck5's seam: a thickened band, a tongue on the
   hood piece, a groove in the deck piece, and a reveal line.
-- **Bottom:** splits at 125 mm, with a half-lap across the floor and two
-  screws up into bosses on the back half. The walls butt above it.
+- **Bottom:** splits at 125 mm with the same joint turned over: a band
+  thickened to 6.5 mm each side of the seam, a U-shaped tongue on the back
+  half running across the floor and up both walls (to 30 mm, under the lip's
+  ledge), the groove in the front half, and a reveal line up each side.
 
 The seams are apart, so the top's deck piece spans the bottom's seam and
 the bottom's back half spans the top's. The seam bosses clamp both shells
@@ -138,10 +142,9 @@ pad's size.
 | Raspberry Pi Touch Display (v1), 7" | 1 | ⚠ glass depth, hole pitch, adapter board |
 | 100 mm slide pot | 1 | ⚠ as deck5 |
 | EC11 encoder, 12 mm tact switches | 1, 14 | the switch board is not drawn yet |
-| M3 heat-set inserts (4.6 × 5.7) | 26 | 12 top bosses, 4 screen frame, 2 fader, 4 feet pads, 2 floor lap, + 4 in the jog posts |
+| M3 heat-set inserts (4.6 × 5.7) | 24 | 12 top bosses, 4 screen frame, 2 fader, 4 feet pads, + 4 in the jog posts |
 | M3 × 16 socket | 12 | the shells |
 | M3 × 10 socket | 8 | 4 feet, 4 screen frame (+ washers) |
-| M3 × 8 countersunk | 2 | the floor's lap |
 
 ## ⚠ Not done / to check
 
@@ -149,8 +152,6 @@ pad's size.
   height (`params.py` ⚠ VERIFY).
 - **The switch board** under the caps and pads is not drawn. Bosses go in
   once its outline is chosen.
-- **Wall joint at the bottom seam:** the walls only butt. If the halves
-  rack, a half-lap in the walls is the next step.
 - **Jog touch** (the mini's undecided touch switch) and the **hub
   display's cable** route through the carrier's open middle, not drawn.
 - **Audio out**, as deck5.

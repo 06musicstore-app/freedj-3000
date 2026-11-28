@@ -13,6 +13,7 @@ Exports, in metres, Y-up:
   mini7_cutaway.glb   cut on the jog's axis (x = JOG_CX), looking in from +x
   mini7_exploded.glb  layers lifted apart
   mini7_under.glb     upside down (the underside)
+  mini7_seam.glb      the two halves of each shell pulled apart at their seams
 """
 import os, sys
 import numpy as np
@@ -213,7 +214,15 @@ def main():
     for name, m, key in items:
         m = m.copy(); m.apply_transform(flip); up.append((name, m, key))
     to_scene(up).export(os.path.join(BUILD, "mini7_under.glb"))
-    print("wrote mini7.glb, mini7_cutaway.glb, mini7_exploded.glb, mini7_under.glb")
+    # The seams: the shells' halves pulled apart along y, the top lifted clear.
+    seam = []
+    for name, m, key in items:
+        if name in ("top_front", "top_back", "bottom_front", "bottom_back"):
+            m = m.copy()
+            m.apply_translation([0, 70 if name.endswith("back") else 0, 160 if name.startswith("top") else 0])
+            seam.append((name, m, key))
+    to_scene(seam).export(os.path.join(BUILD, "mini7_seam.glb"))
+    print("wrote mini7.glb, mini7_cutaway.glb, mini7_exploded.glb, mini7_under.glb, mini7_seam.glb")
 
 
 if __name__ == "__main__":

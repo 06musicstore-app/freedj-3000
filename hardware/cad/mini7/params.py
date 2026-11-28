@@ -120,7 +120,7 @@ LIP_Z1 = PART_Z + OVERLAP     # the lip's top
 # shells clamp each other).
 Y_SEAM = POD_Y0               # top: at the hood's foot, where the contour already breaks
 Y_BASE_SEAM = 125.0           # bottom
-BASE_LAP = 10.0               # the floor's half-lap across the bottom seam
+BASE_TONGUE_Z1 = 30.0         # the bottom seam's tongue legs stop under the lip's ledge
 BAND_HALF, BAND_T = 8.0, 6.5  # the top seam's thickened band (as deck5)
 TONGUE, TONGUE_L, FIT = (2.0, 4.0), 4.0, 0.15
 TONGUE_Z0 = LIP_Z1 + 1.0      # the tongue's legs stop over the bottom shell's lip

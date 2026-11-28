@@ -19,8 +19,10 @@ Each side has a grip: an undercut under the side wall, open to the side
 and below, closed off inside, for the fingers to get under the deck.
 
 The two halves meet at Y_BASE_SEAM (the top's seam is at Y_SEAM, so each
-shell's halves are clamped by the other): a half-lap across the floor with
-two screws up into bosses on the back half, the walls butted above it.
+shell's halves are clamped by the other) with the big decks' joint, turned
+over: a band thickened to BAND_T each side of the seam, a U-shaped tongue on
+the back half running across the floor and up both walls, the matching
+groove in the front half, and a reveal line up the outside of each wall.
 
 Print the halves floor down, the feet top down (spigot up).
 """
@@ -29,16 +31,13 @@ from build123d import *
 from params import *
 from top_shell import box, cyl, rrect, export, OVS
 
-LAP_FIT = 0.2
-LAP_SCREWS = (W / 2 - 60.0, W / 2 + 60.0)
 LEDGE = LIP_IN + LIP_T - BWALL       # the wall thickens by this to carry the lip
 
 
-def csk(x, y, z0=0.0):
-    """A countersunk M3 from below: clearance bore + 90° cone at z0."""
-    r = M3_CSK / 2 + 0.3
-    return [cyl(x, y, z0 - OVS, z0 + 30.0, M3_CLR),
-            Pos(x, y, z0 - OVS) * Cone(r + OVS, 0, r + OVS, align=(Align.CENTER, Align.CENTER, Align.MIN))]
+def u_profile(a, b, y0, y1, z1):
+    """A U across the seam, open at the top: between insets a and b from the
+    outside (the floor + both walls), from y0 to y1, up to z1."""
+    return box(a, W - a, y0, y1, a, z1) - box(b, W - b, y0 - OVS, y1 + OVS, b, z1 + OVS)
 
 
 def grip(side):
@@ -113,24 +112,27 @@ def whole():
         slot, walls = grip(side)
         adds.append(walls & o)
         cuts.append(slot)
-    # The floor's half-lap screws: up through the front half's lower layer
-    # into bosses on the back half.
-    for x in LAP_SCREWS:
-        adds.append(cyl(x, Y_BASE_SEAM, BASE_T - 0.5, BASE_T + INSERT_DEPTH + 1.0, 9.0))
+    # Seam band: floor and walls thickened to BAND_T for BAND_HALF each side,
+    # up to where the lip's ledge begins.
+    y0, y1 = Y_BASE_SEAM - BAND_HALF, Y_BASE_SEAM + BAND_HALF
+    adds.append((o & box(-OVS, W + OVS, y0, y1, -OVS, BASE_TONGUE_Z1 + 1.0))
+                - box(BAND_T, W - BAND_T, y0 - OVS, y1 + OVS, BAND_T, PART_Z))
+    # Reveal line up the outside of each wall.
+    rw, rd = REVEAL
+    for xa, xb in ((-OVS, rd), (W - rd, W + OVS)):
+        cuts.append(box(xa, xb, Y_BASE_SEAM - rw / 2, Y_BASE_SEAM + rw / 2, -OVS, PART_Z + OVS))
     body = body.fuse(*adds)
     return body.cut(*cuts)
 
 
 def split(solid):
-    s0, s1 = Y_BASE_SEAM - BASE_LAP / 2, Y_BASE_SEAM + BASE_LAP / 2
-    zl = BASE_T / 2
-    big = 200.0
-    front = (solid & box(-OVS, W + OVS, -OVS, s0, -OVS, big)) + (solid & box(-OVS, W + OVS, s0 - OVS, s1 - LAP_FIT, -OVS, zl))
-    back = (solid & box(-OVS, W + OVS, s1, D + OVS, -OVS, big)) + (solid & box(-OVS, W + OVS, s0 + LAP_FIT, s1 + OVS, zl, big))
-    for x in LAP_SCREWS:
-        front = front.cut(*csk(x, Y_BASE_SEAM))
-        back = back.cut(cyl(x, Y_BASE_SEAM, zl - OVS, zl + INSERT_DEPTH, INSERT_D))
-    return front, back
+    """(front, back): split at the seam, tongue on the back, groove in the front."""
+    front = solid & box(-OVS, W + OVS, -OVS, Y_BASE_SEAM, -OVS, 200)
+    back = solid & box(-OVS, W + OVS, Y_BASE_SEAM, D + OVS, -OVS, 200)
+    a, b = TONGUE
+    tongue = u_profile(a, b, Y_BASE_SEAM - TONGUE_L, Y_BASE_SEAM + 1.0, BASE_TONGUE_Z1)
+    groove = u_profile(a - FIT, b + FIT, Y_BASE_SEAM - TONGUE_L - FIT, Y_BASE_SEAM + OVS, BASE_TONGUE_Z1 + FIT)
+    return front.cut(groove), back.fuse(tongue)
 
 
 def foot():
