@@ -88,8 +88,10 @@ pub struct WaveformParams {
     /// Waveform Current Position: the playhead's place across the enlarged
     /// waveform (0.5 = CENTER), where `playhead_col` is drawn.
     pub playhead_frac:    f32,
-    /// Keeps the block a multiple of 16 bytes, as WGSL lays it out.
-    pub _pad:             f32,
+    /// Pads the block to a multiple of 16 bytes: browsers' WebGPU binds a
+    /// uniform rounded up to 16, and a shorter buffer draws nothing (all
+    /// black; native wgpu doesn't check).  `params_block_is_whole_vec4s`.
+    pub _pad:             [f32; 3],
 }
 
 /// Output pixels per layout pixel across: 1, except fullscreen fill on a
@@ -269,7 +271,7 @@ impl WaveformParams {
             rgb_heights:       0.0,
             ov_off:            0.0,
             playhead_frac:     snap.playhead_frac,
-            _pad:              0.0,
+            _pad:              [0.0; 3],
         }
     }
 }
@@ -561,7 +563,7 @@ impl WgpuRenderer {
             rgb_heights:      0.0,
             ov_off:           0.0,
             playhead_frac:    0.5,
-            _pad:             0.0,
+            _pad:             [0.0; 3],
         };
         let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:    Some("waveform_params"),
@@ -1073,7 +1075,9 @@ struct Params {
     rgb_heights:        f32,  // 1 = rekordbox's heights with them
     ov_off:             f32,  // the overall waveform's RGB data (waveform_cpu::preview_for); 0 = none
     playhead_frac:      f32,  // the playhead's place across the enlarged waveform (0.5 = CENTER)
-    _pad:               f32,
+    _pad0:              f32,  // to a multiple of 16 bytes (WaveformParams::_pad)
+    _pad1:              f32,
+    _pad2:              f32,
 };
 
 @group(0) @binding(0) var<storage, read> waveform: array<u32>;

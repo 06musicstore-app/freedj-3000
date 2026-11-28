@@ -854,7 +854,7 @@ mod tests {
             downbeat_offset: 0.0, beats_per_bar: 4.0, beat2_phase_beats: 0.0, beat2_period_cols: 0.0,
             color_mode: ColorMode::Blue as u32 as f32, wave_rect: wave, over_rect: over, amp_gain: 1.0,
             dim_played: 0.0, cue_col: 10.0, loop_start_col: 0.0, loop_end_col: 0.0, slip_col: -1.0, style: 0.0, detail_off: 0.0,
-            light: 0.0, rgb_off: 0.0, rgb_heights: 0.0, ov_off: 0.0, playhead_frac: 0.5, _pad: 0.0,
+            light: 0.0, rgb_off: 0.0, rgb_heights: 0.0, ov_off: 0.0, playhead_frac: 0.5, _pad: [0.0; 3],
         }
     }
 
@@ -1188,6 +1188,22 @@ mod rgb_tests {
             .validate(&module).expect("valid WGSL");
     }
 
+    /// The shader's `Params` block and `WaveformParams` are the same size,
+    /// a multiple of 16 bytes.  Browsers' WebGPU binds a uniform rounded up
+    /// to 16 and draws nothing from a shorter buffer (the web deck went
+    /// black at 104 bytes); native wgpu doesn't check, so only this does.
+    #[test]
+    fn params_block_is_whole_vec4s() {
+        let rust = std::mem::size_of::<WaveformParams>();
+        assert_eq!(rust % 16, 0, "WaveformParams is {rust} bytes, not a multiple of 16: pad it (and the WGSL Params)");
+        let src = crate::renderer::waveform_wgsl();
+        let module = naga::front::wgsl::parse_str(&src).unwrap();
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).unwrap();
+        let (ty, _) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Params")).expect("struct Params");
+        assert_eq!(layouter[ty].size as usize, rust, "WGSL Params and WaveformParams differ in size");
+    }
+
     /// And it translates for every backend the decks run on: Metal (macOS,
     /// iOS), GLSL ES (the Pi's GL path, the CDJ-3000) and SPIR-V (Vulkan),
     /// with the capabilities wgpu asks for by default, not all of them.
@@ -1241,7 +1257,7 @@ mod bench {
                 beat2_period_cols: 0.0, color_mode: mode as u32 as f32, wave_rect: [0.0, 200.0, 1280.0, 240.0], over_rect: [130.0, 600.0, 1020.0, 70.0],
                 amp_gain: 1.0, dim_played: 0.0, cue_col: 10.0, loop_start_col: 0.0, loop_end_col: 0.0, slip_col: -1.0, style: 1.0,
                 detail_off: 0.0, light: 0.0, rgb_off: n as f32, rgb_heights: 0.0, ov_off: 2.0 * n as f32,
-                playhead_frac: 0.5, _pad: 0.0,
+                playhead_frac: 0.5, _pad: [0.0; 3],
             };
             let mut out = Vec::new();
             for (kind, rect, label) in [(Kind::Wave, PxRect { x: 0, y: 200, w: 1280, h: 240 }, "wave"), (Kind::Overview, PxRect { x: 130, y: 600, w: 1020, h: 70 }, "overview")] {
