@@ -30,7 +30,8 @@ web-sys = { version = "0.3", features = [
     "Response", "Location",
 ] }
 
-# Release builds skip wasm-opt for now: the deck drew only black after it
-# (the same build without it is being checked).
+# wasm-opt after a release build: the WebAssembly features rustc emits for
+# wasm32 (all in every browser with WebGPU), so wasm-opt accepts the module.
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = false
+wasm-opt = ["-O2", "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int",
+            "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue"]

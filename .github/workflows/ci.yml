@@ -67,3 +67,68 @@ jobs:
       # relax it on slower machines).
       - name: Test workspace
         run: cargo test --workspace -- --skip timestretch_realtime_factor
+
+  # The browser version (crates/web): a release build and the site around
+  # it. On PRs too, so a broken web build shows in review; uploaded for
+  # Pages only from main.
+  web:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # rust-toolchain.toml lists wasm32-unknown-unknown.
+      - name: Set up Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      # Release build, then wasm-opt (options in crates/web/Cargo.toml).
+      - name: Build the web version
+        run: wasm-pack build crates/web --target web --release --out-dir www/pkg --no-typescript
+
+      # The page, the module and its glue, and the demo track the page loads
+      # at startup (demo.mp3, as `make web-serve` links it).
+      - name: Assemble the site
+        run: |
+          mkdir -p site/pkg
+          cp crates/web/www/index.html site/
+          cp crates/web/www/pkg/opendeck_web.js crates/web/www/pkg/opendeck_web_bg.wasm site/pkg/
+          cp amplificate.mp3 site/demo.mp3
+          ls -la site site/pkg
+
+      - name: Upload the site for Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  # Publish to GitHub Pages (https://audiodestrukt.github.io/freedj-3000/):
+  # main only, and only once the workspace tests and the web build pass.
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-test, web]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
