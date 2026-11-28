@@ -42,6 +42,12 @@ pub fn mac(iface: &str) -> Option<[u8; 6]> { imp::mac(iface) }
 /// address and port, broadcast on.
 pub fn bind_shared_udp(port: u16) -> std::io::Result<UdpSocket> { imp::bind_shared_udp(port) }
 
+/// Let `sock` send datagrams of up to `bytes`. macOS refuses a UDP send
+/// bigger than the socket's send buffer, 9 KiB by default, so an NFS
+/// server there could not answer a player's 32 KiB READ; Linux's default
+/// is already larger.
+pub fn set_send_buffer(sock: &UdpSocket, bytes: usize) -> std::io::Result<()> { imp::set_send_buffer(sock, bytes) }
+
 /// A service found on the local network by mDNS.
 #[derive(Clone, Debug)]
 pub struct Found {

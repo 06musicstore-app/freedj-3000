@@ -34,6 +34,10 @@ pub fn bind_shared_udp(port: u16) -> std::io::Result<UdpSocket> {
     Ok(raw.into())
 }
 
+pub fn set_send_buffer(sock: &UdpSocket, bytes: usize) -> std::io::Result<()> {
+    socket2::SockRef::from(sock).set_send_buffer_size(bytes)
+}
+
 pub fn mdns_browse(service: &str, mut found: impl FnMut(Found)) {
     let Ok(d) = mdns_sd::ServiceDaemon::new() else { return };
     let Ok(rx) = d.browse(service) else { return };

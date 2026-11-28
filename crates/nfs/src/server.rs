@@ -424,6 +424,11 @@ impl NfsServer {
         };
         let md = any(0).context("bind mountd")?;
         let nd = any(nfsd_port).or_else(|_| any(0)).context("bind nfsd")?;
+        // A player READs 32 KiB at a time; macOS sends no UDP datagram
+        // bigger than the send buffer (9 KiB by default), so every such
+        // reply failed there and a CDJ could not load a track served from
+        // a Mac.  Room for the largest reply and then some.
+        if let Err(e) = opendeck_net::set_send_buffer(&nd, 256 * 1024) { log::warn!("nfsd: send buffer: {e}"); }
         let tree = Arc::new(tree);
         let ports = NfsServer { portmap: pm.local_addr()?.port(), mountd: md.local_addr()?.port(), nfsd: nd.local_addr()?.port(), tree: Arc::clone(&tree) };
         log::info!("nfs: portmap {} mountd {} nfsd {}; export {export_name:?} = {} nodes", ports.portmap, ports.mountd, ports.nfsd, tree.len());

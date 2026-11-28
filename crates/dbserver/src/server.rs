@@ -853,7 +853,13 @@ mod tests {
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        let other = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), port)).unwrap();   // "a bench deck"
+        // Linux answers on all of 127/8; macOS only on 127.0.0.1 unless an
+        // alias is added (`sudo ifconfig lo0 alias 127.0.0.2`), so there is
+        // no second address to test with.
+        let Ok(other) = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), port)) else {   // "a bench deck"
+            eprintln!("no 127.0.0.2 on this machine: skipped");
+            return;
+        };
         let ours = Server::start_on(lib().shared(), Arc::new(|| 4), Ipv4Addr::LOCALHOST, 0, port).expect("beside it");
         assert_eq!(ours.query_port, port);
         assert!(Server::start_at(lib().shared(), Arc::new(|| 4), 0, port).is_err(), "every address: taken");
