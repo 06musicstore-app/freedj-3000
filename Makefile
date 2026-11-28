@@ -53,7 +53,7 @@ ios_app        = $(shell cd ios && xcodebuild -project freedj.xcodeproj -scheme 
                    | awk '/ BUILT_PRODUCTS_DIR =/{print $$3}')/freedj.app
 
 .DEFAULT_GOAL := help
-.PHONY: deckbench help build debug web web-serve tidy relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
+.PHONY: deckbench mini7 help build debug web web-serve tidy relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
 
 ## ── Build ──────────────────────────────────────────────────────────────────
 
@@ -230,6 +230,9 @@ deck5: ## Check the 5" deck's parts (watertight, bed fit, no clashes) and export
 
 deck7: ## Check the full-size deck's parts (XDJ-1000 size, 206 mm jog, 7" display; 256 mm bed) and export print/ STLs
 	cd hardware/cad/deck7 && python3 make_print.py
+
+mini7: ## Check the mini flagship deck (5" ring jog, 7" display, CDJ-style shell; 256 mm bed) and export print/ STLs
+	cd hardware/cad/mini7 && python3 make_print.py
 
 jogring: ## Check the ring-jog test rig (206 mm versions + the 5" mini) and export print/ STLs
 	cd hardware/cad/jogring && python3 rig.py

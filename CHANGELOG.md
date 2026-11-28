@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- A mini flagship deck to print, with a CDJ-style shell
+  (`hardware/cad/mini7/`): the 5" ring jog and the official 7" display.
+  A deep bottom shell with finger grips under both sides and four round
+  feet printed separately, under a contoured top (rounded nose, a screen
+  hood tilted 9°) whose skirt comes down 1/4" over the bottom's lip. Screw
+  bosses stand up from the floor to meet inserts in bosses hanging from
+  the top, and the jog's carrier screws up to four posts under the deck.
+  Every part fits a 256 mm bed; `make mini7` checks the fit.
 - DVS in a plugin host: the plugin has a stereo audio input, and with
   MENU → DVS on, the timecode on that input plays the deck. The host owns
   the interface, so each hosted deck can take its own input pair (for
