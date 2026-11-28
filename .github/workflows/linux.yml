@@ -69,7 +69,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # g++ for the vendored Rubber Band / Bungee / MiniBPM; ALSA for cpal;
+      # g++ for the vendored Rubber Band / Bungee; ALSA for cpal;
       # SDL2 for the renderer-sdl feature. wgpu/winit load Vulkan, Wayland and
       # X11 at run time, so nothing else is linked.
       - name: Install system dependencies

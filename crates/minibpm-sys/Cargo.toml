@@ -1,11 +1,20 @@
 [package]
 name        = "minibpm-sys"
-description = "FFI bindings for MiniBPM — fixed-tempo BPM estimator"
+description = "MiniBPM, the fixed-tempo BPM estimator, ported to Rust (the original C++ kept to test the port against)"
 version.workspace   = true
 edition.workspace   = true
 license             = "GPL-2.0-or-later"
 build               = "build.rs"
 links               = "minibpm"
 
+[features]
+# Compile the original C++ and wrap it as `original::MiniBpm`, to check the
+# port against (the crate's own tests turn it on).
+original = []
+
 [build-dependencies]
 cc = "1"
+
+# The tests compare the port with the original, so they build it.
+[dev-dependencies]
+minibpm-sys = { path = ".", features = ["original"] }

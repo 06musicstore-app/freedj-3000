@@ -333,7 +333,7 @@ git tag win-v0.3.0 && git push origin win-v0.3.0
 
 Building locally needs only rustup and the Visual Studio Build Tools
 ("Desktop development with C++" — MSVC compiles the vendored Rubber Band and
-MiniBPM); no other system libraries. Then `cargo build --release -p opendeck-app`.
+Bungee); no other system libraries. Then `cargo build --release -p opendeck-app`.
 
 ### macOS
 
@@ -618,7 +618,7 @@ crates/
   types/        — Core traits and types shared by every crate
   decode/       — Audio decoding via Symphonia (MP3, AAC, ALAC, FLAC, OGG, WAV, AIFF; FLAC vendored for 32-bit)
   analysis/     — Beat grid, key, phrases, waveforms (offline and streaming)
-  minibpm-sys/  — Bindings to MiniBPM, the first tempo guess
+  minibpm-sys/  — MiniBPM, the first tempo guess, ported to Rust (the C++ kept to test against)
   engine/       — Real-time audio transport
   timestretch/  — Key lock (Rubber Band R3, Bungee, WSOLA), speed change and resampling
   transport/    — CUE / PLAY rules as a pure state machine, checked against behaviour specs

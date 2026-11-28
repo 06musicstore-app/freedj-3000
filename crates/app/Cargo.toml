@@ -80,6 +80,7 @@ optional = true
 
 [dev-dependencies]
 tempfile = "3"
+minibpm-sys = { path = "../minibpm-sys", features = ["original"] }   # the MiniBPM port against the original, on a real track
 naga     = { version = "22.1", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"] }
 
 # midir has no Android backend (USB MIDI there is a Java API): MIDI surfaces

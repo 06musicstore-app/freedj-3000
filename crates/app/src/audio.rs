@@ -2328,6 +2328,29 @@ mod back_pressure_tests {
     }
 }
 
+/// MiniBPM's Rust port (the browser's tempo estimator) against the C++
+/// original on real music: the repo's demo track.
+#[cfg(test)]
+mod minibpm_port_tests {
+    use super::*;
+
+    #[test]
+    fn the_minibpm_port_reads_the_demo_track_as_the_original_does() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../amplificate.mp3");
+        if !path.exists() { eprintln!("no amplificate.mp3: skipped"); return; }
+        let (pcm, sr, ch, _) = decode_file(&path).unwrap();
+        // The analyser's window: the first 120 s, mono.
+        let mono: Vec<f32> = pcm.chunks(ch).take(sr as usize * 120).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+        let mut c = minibpm_sys::original::MiniBpm::new(sr as f32);
+        let mut r = minibpm_sys::port::MiniBpm::new(sr as f32);
+        c.set_bpm_range(60.0, 200.0);
+        r.set_bpm_range(60.0, 200.0);
+        let (c, r) = (c.estimate_tempo(&mono).unwrap(), r.estimate_tempo(&mono).unwrap());
+        eprintln!("demo track: original {c:.4} BPM, port {r:.4} BPM");
+        assert!((c - r).abs() < 1e-6, "original {c}, port {r}");
+    }
+}
+
 /// An output with no threads to give (a browser's) runs the processor
 /// from its own callback.
 #[cfg(test)]
