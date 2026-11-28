@@ -27,6 +27,12 @@ All notable changes to this project will be documented in this file.
   another). The standalone app still opens the interface itself.
 
 ### Fixed
+- A pitch move on a playing deck (and a playing jog nudge) is heard
+  about 45 ms sooner where the output asks for small buffers: the deck
+  now runs only as far ahead of the output as its largest buffer needs,
+  instead of filling 3/4 of its 8 192-sample ring. In Overdeck at
+  256-frame blocks, pitch +16 % went from 111–131 ms to 66–101 ms after
+  the move. An `OPENDECK_RING_MS` ring still fills, as asked.
 - A paused jog or a VINYL scratch is heard a buffer behind the wheel, not
   50 ms behind it: the output callback reads the track toward the wheel
   itself (as DVS does for a record), where the scrub used to be rendered

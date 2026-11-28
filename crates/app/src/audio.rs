@@ -101,6 +101,25 @@ fn back_pressure_slots(speed: f32, device_ch: usize) -> usize {
     (per_block * 2).min(BACK_PRESSURE_SLOTS)
 }
 
+/// How far the ring fills ahead of the output, in samples: one block at
+/// `speed` (the stretcher's chunk), two of the output's largest requests
+/// (an ALSA callback woken late asks for two periods at once), and
+/// FILL_MARGIN_S for the processor's own wake-ups.  Everything queued is
+/// heard late by that much, so a speed change (the pitch fader, a playing
+/// jog nudge) waits behind it: filling the whole 8 192-sample ring put a
+/// pitch move 110-130 ms behind the fader in a host at 256-frame blocks.
+/// None until the output has asked for anything (then the ring fills).
+fn fill_target(speed: f32, max_request: usize, device_sr: u32, device_ch: usize) -> Option<usize> {
+    if max_request == 0 { return None; }
+    let chunk = (BLOCK_FRAMES as f32 / speed.clamp(0.25, 4.0)).ceil() as usize * device_ch;
+    let margin = (FILL_MARGIN_S * device_sr as f32) as usize * device_ch;
+    Some(chunk + 2 * max_request + margin)
+}
+
+/// The processor's wake-up slack in [`fill_target`]: it sleeps 5 ms when
+/// the ring is full enough.
+const FILL_MARGIN_S: f32 = 0.008;
+
 /// If position jumps by more than this many source samples the processor
 /// treats it as a seek and resets the timestretch engine.
 /// Sentinel for `seek_request`: no seek pending.
@@ -176,6 +195,9 @@ pub struct AudioStats {
     pub underrun_events:  AtomicU64,
     /// Frames the producer dropped because the ring was full (overrun).
     pub dropped_frames:   AtomicU64,
+    /// The largest buffer the output has asked for, in samples: what the
+    /// ring must hold ahead of it ([`fill_target`]).  0 until the first.
+    pub max_request:      std::sync::atomic::AtomicUsize,
 }
 
 // ── Public handle ─────────────────────────────────────────────────────────────
@@ -799,6 +821,7 @@ impl Render {
     /// One buffer of output (interleaved, at the output's format), from the
     /// real-time thread.  Silence where the deck has nothing ready.
     pub fn fill(&mut self, out: &mut [f32]) {
+        self.stats.max_request.fetch_max(out.len(), Ordering::Relaxed);
         if let Some(p) = self.processor.as_mut() { p.fill_to(out.len()); }
         self.fill_raw(out);
         // OUTPUT GAIN, last: 0 dB leaves the samples untouched; a change
@@ -1574,6 +1597,9 @@ pub(crate) struct Processor {
     device_ch:  usize,
     producer:   rtrb::Producer<f32>,
     ring_len:   usize,
+    /// Fill only to [`fill_target`]: the default ring (an OPENDECK_RING_MS
+    /// ring is long on purpose, for a board slow to wake the processor).
+    cap_fill:   bool,
     stats:      Arc<AudioStats>,
 
     stretcher:  Stretcher,
@@ -1683,6 +1709,7 @@ impl Processor {
         Processor {
             samples, position, playing, speed, key_lock, key_shift, lp, drain_flag, in_flight, seek_request, jump,
             stems, complete, dvs, sample_rate, file_ch, device_ch, producer, ring_len, stats,
+            cap_fill: ring_len == RING_BUFFER_SAMPLES,
             stretcher,
             proc_pos: 0,
             ts_out: Vec::with_capacity(BLOCK_FRAMES * file_ch * 8),
@@ -1962,9 +1989,18 @@ impl Processor {
         // avoids both glitches (sleeping too long when buffer drains fast) and
         // CPU spin (sleeping too little when buffer is comfortably full).
         let free = self.producer.slots();
-        let need = back_pressure_slots(f32::from_bits(self.speed.load(Ordering::Relaxed)), device_ch);
+        let spd_now = f32::from_bits(self.speed.load(Ordering::Relaxed));
+        let need = back_pressure_slots(spd_now, device_ch);
         if free < need {
             return Wait::Sleep(Duration::from_millis(5));
+        }
+        // And no further ahead of the output than it needs (fill_target),
+        // unless OPENDECK_RING_MS asked for a long ring on purpose.
+        if self.cap_fill {
+            let target = fill_target(spd_now, self.stats.max_request.load(Ordering::Relaxed), sample_rate, device_ch);
+            if target.is_some_and(|t| self.queued() >= t) {
+                return Wait::Sleep(Duration::from_millis(2));
+            }
         }
         // Buffer has room — sleep proportionally so we don't spin hot.
         // At 1× speed, one BLOCK_FRAMES = ~11.6ms of audio, so sleeping
@@ -2449,6 +2485,43 @@ mod back_pressure_tests {
         assert!(back_pressure_slots(1.08, 2) < 2_048, "faster: smaller blocks out");
         // At 1x a 93 ms ring then holds more than two of a UCA202's periods.
         assert!(RING_BUFFER_SAMPLES - back_pressure_slots(1.0, 2) > 2 * 1_103 * 2);
+    }
+
+    /// A host at 256-frame blocks (Overdeck, a DAW): the ring fills only
+    /// to what that output needs (fill_target, ~30 ms at 1x), not 3/4 of
+    /// its 8 192 samples, so a pitch move is heard ~45 ms sooner; and it
+    /// still never runs dry.
+    #[test]
+    fn a_small_block_host_gets_a_short_ring_and_no_underruns() {
+        let sr = 48_000;
+        assert_eq!(fill_target(1.0, 0, sr, 2), None, "the ring fills until the output asks");
+        assert_eq!(fill_target(1.0, 512, sr, 2), Some(1_024 + 1_024 + 768));
+        assert!(fill_target(0.25, 512, sr, 2).unwrap() >= 4_096 + 1_024, "a slow block's whole chunk fits");
+        // (queued frames at most, underrun events) playing for 2 s.  A ring a
+        // sample longer than the default stands in for the old fill: only the
+        // default ring is capped (an OPENDECK_RING_MS ring fills on purpose).
+        let run = |ring: usize| {
+            let samples = vec![0.1f32; sr as usize * 2 * 8];
+            let out = PacedOut { sample_rate: sr, frames: 256, every_us: 5_333, trace: None, runs_processor: false };
+            let h = AudioHandle::start_ring(Some((samples, sr, 2)), TrackTags::default(), Box::new(out), ring).unwrap();
+            h.set_playing(true);
+            std::thread::sleep(Duration::from_millis(500));
+            let before = h.stats.underrun_events.load(Ordering::Relaxed);
+            let mut most = 0usize;
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(10));
+                most = most.max(h.in_flight.load(Ordering::Relaxed) as usize / 2);
+            }
+            (most, h.stats.underrun_events.load(Ordering::Relaxed) - before)
+        };
+        let (capped, under) = run(RING_BUFFER_SAMPLES);
+        let (full, _) = run(RING_BUFFER_SAMPLES + 1);
+        let ms = |f: usize| f as f64 / sr as f64 * 1000.0;
+        eprintln!("queued ahead (ring + stretcher): {:.1} ms capped, {:.1} ms filling the ring", ms(capped), ms(full));
+        assert_eq!(under, 0, "underruns while playing steadily");
+        // In ring frames: the old fill kept >= 6 144 samples (3 072 frames)
+        // queued, the target ~1 400 frames; the stretcher's part is the same.
+        assert!(full >= capped + 1_500, "the short ring saves {} frames", full as i64 - capped as i64);
     }
 
     /// The Pi's dropouts, end to end: a deck playing at 1x into a stand-in
