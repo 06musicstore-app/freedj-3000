@@ -241,7 +241,7 @@ reference: ## Download the CDJ-3000X manual and extract screen pages (local only
 
 ## ── Housekeeping ───────────────────────────────────────────────────────────
 
-tidy: ## Clean target/ if it has grown past TIDY_LIMIT_GB (default 20); cargo never prunes it
+tidy: ## Clean target/ if it has grown past TIDY_LIMIT_GB (default 25); cargo never prunes it
 	tools/tidy-target.sh
 
 clean: ## Remove build artifacts
