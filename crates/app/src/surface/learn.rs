@@ -20,7 +20,8 @@ use super::config::{ActionName, Button, Deck, Encoder, EncoderMode, Fader, Led, 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use opendeck_types::time::Instant;
+use std::time::Duration;
 
 // ── What the controller sent ─────────────────────────────────────────────────
 
