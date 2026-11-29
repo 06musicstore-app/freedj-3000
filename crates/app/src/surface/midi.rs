@@ -156,6 +156,7 @@ pub fn decode(m: &mut Mapper, msg: &[u8]) -> Vec<Event> {
         0x90 => m.note_on(ch, a, b),
         0x80 => m.note_off(ch, a),
         0xB0 => m.cc(ch, a, b),
+        0xE0 => m.bend(ch, (((b as i32) << 7) | a as i32) - 8192),   // LSB first
         _ => Vec::new(),
     }
 }

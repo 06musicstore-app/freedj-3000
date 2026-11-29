@@ -16,6 +16,7 @@
 pub mod config;
 pub mod i2c;
 pub mod lanhid;
+pub mod learn;
 pub mod map;
 pub mod midi;
 pub mod subucom;

@@ -885,6 +885,9 @@ struct DeckApp {
     play_on_load:      bool,      // dev autoload: start playback once the load lands
     /// VINYL-mode drag began while playing: resume on release.
     jog_hold_resume:   bool,
+    /// A hand is on the platter (JogTouch): in VINYL a turn then scratches;
+    /// untouched, the wheel (a controller's outer ring) nudges, as on a CDJ.
+    jog_touched:       bool,
     /// Jog nudge: a temporary speed offset that snaps back when the wheel stops.
     jog_offset:        f32,
     jog_until:         Option<Instant>,
@@ -1300,6 +1303,7 @@ impl DeckApp {
             remain_mode:       false,   // the reference unit was in TIME mode
             key_lock:          true,
             jog_hold_resume:   false,
+            jog_touched:       false,
             auto_cue:          true,
             slip:              false,
             zoom_level:        ZOOM_DEFAULT,
@@ -1463,6 +1467,7 @@ impl DeckApp {
                 log::info!("jog mode {}", if self.settings.jog_vinyl { "VINYL" } else { "CDJ" });
             }
             Event::Deck(ControlEvent::JogTouch { touched }) => {
+                self.jog_touched = touched;
                 // VINYL mode while playing: the platter counts as pressed for the
                 // whole drag (no push sensor on glass), so hold the transport
                 // while the finger is down and let go when it lifts — the
@@ -1483,9 +1488,11 @@ impl DeckApp {
             }
             Event::Deck(ControlEvent::JogDelta { delta, .. }) => {
                 // JOG MODE decides what a drag does while PLAYING: CDJ → nudge,
-                // VINYL → direct manipulation (the playhead follows the wheel).
-                // Paused, the wheel scrubs in either mode.
-                if self.audio.playing.load(Ordering::Relaxed) && !self.settings.jog_vinyl {
+                // VINYL → direct manipulation (the playhead follows the wheel)
+                // while the platter is touched; untouched (the jog's outer
+                // ring) it nudges in VINYL too.  Paused, the wheel scrubs in
+                // either mode.
+                if self.audio.playing.load(Ordering::Relaxed) && !(self.settings.jog_vinyl && self.jog_touched) {
                     // PLAYING (CDJ) → nudge: a temporary speed offset that snaps
                     // back when the wheel goes idle.  Overrides SYNC's phase nudge
                     // while active, as a CDJ does when you touch the jog synced.
@@ -1732,6 +1739,9 @@ impl DeckApp {
                 self.reverse = !self.reverse;
                 if !self.slip_reversing { self.audio.set_reverse(self.reverse); }
                 log::info!("direction: {}", if self.reverse { "REV" } else { "FWD" });
+            }
+            Event::Deck(ControlEvent::Forward) => {
+                if self.reverse { self.apply(Event::Deck(ControlEvent::ReverseToggle)); }
             }
             Event::Deck(ControlEvent::SlipReverse { held }) => {
                 if held && !self.slip_reversing {
@@ -5557,14 +5567,19 @@ pub fn desktop_main() -> Result<()> {
     let mut link_send = std::env::var("OPENDECK_LINK_SEND").map(|v| v == "1").unwrap_or(false);
     let mut controllers: Option<PathBuf> = std::env::var_os("OPENDECK_CONTROLLERS").map(PathBuf::from);
     let mut follow = follow_env();
+    // `--midi-learn`: map a MIDI controller instead of starting the deck;
+    // `--deck` then tags what it learns.
+    let mut midi_learn = false;
+    let mut deck_tag: Option<surface::config::Deck> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--player" => player = Some(args.next().and_then(|v| v.parse().ok()).context("--player needs a number 1-6 (5-6 only on an all-CDJ-3000 network)")?),
             "--deck" => deck_channel = match args.next().as_deref() {
-                Some("A") | Some("a") => 0,
-                Some("B") | Some("b") => 1,
+                Some("A") | Some("a") => { deck_tag = Some(surface::config::Deck::A); 0 }
+                Some("B") | Some("b") => { deck_tag = Some(surface::config::Deck::B); 1 }
                 _ => bail!("--deck needs A or B"),
             },
+            "--midi-learn" => midi_learn = true,
             "--version" | "-V" => { println!("opendeck {}", screen::APP_VERSION); return Ok(()); }
             "--link-send" => link_send = true,
             "--link-receive-only" => link_send = false,
@@ -5576,6 +5591,7 @@ pub fn desktop_main() -> Result<()> {
             _ => path = Some(a.into()),
         }
     }
+    if midi_learn { return surface::learn::run(controllers.as_deref(), deck_tag); }
     // A track is optional now: with none, freedj boots to an empty deck.
     if let Some(p) = &path {
         if !p.exists() {
@@ -7461,6 +7477,24 @@ mod deck_tests {
         assert!(d.at() >= start - 0.05 && d.at() <= out + 0.05, "looping between {start:.2} and {out:.2}, at {:.2}", d.at());
         d.send(C::Reloop);   // exit
         near(d.at(), out + 1.5, "SLIP: the loop's exit returns to the shadow");
+    }
+
+    /// VINYL: the jog turned without a hand on the platter (a controller's
+    /// outer ring) nudges, as on a CDJ; touched, it scratches.
+    #[test]
+    fn in_vinyl_an_untouched_jog_nudges() {
+        let mut d = deck(30.0);
+        d.settings.jog_vinyl = true;
+        d.send(C::Play);
+        d.run(1.0);
+        let at = d.at();
+        d.send(C::JogDelta { delta: 20, velocity_rpm: 0.0 });
+        assert!(d.audio.speed_load() > 1.02, "nudged: {}", d.audio.speed_load());
+        assert!(d.audio.playing.load(Ordering::Relaxed), "still playing");
+        near(d.at(), at, "no jump");
+        d.send(C::JogTouch { touched: true });
+        assert!(!d.audio.playing.load(Ordering::Relaxed), "touched: the platter holds the track");
+        d.send(C::JogTouch { touched: false });
     }
 
     #[test]

@@ -169,6 +169,8 @@ pub enum ControlEvent {
     /// The lever's SLIP REV, momentary: reverse while held; on release the
     /// deck carries on where it would have been had it played on forward.
     SlipReverse  { held: bool },
+    /// The lever back at FWD: forward play (REV off).
+    Forward,
     SlipToggle,
     KeyLockToggle,
     /// JOG MODE button: VINYL (drag = direct playhead manipulation) ↔ CDJ (drag = nudge).
