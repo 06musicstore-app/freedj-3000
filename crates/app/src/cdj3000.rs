@@ -470,6 +470,25 @@ fn draw_header(ui: &Ui, ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, 
     p.circle_filled(i.center(), i.width() * 0.5, TEXT);
     label(ui, i.center(), Align2::CENTER_CENTER, "i", 20.0, u, Color32::BLACK);
 
+    // A track on its way in (downloading, or decoding): LOADING right of ⓘ
+    // with a sweep under it, from the press of LOAD until the track lands.
+    // (The browse screen has its own; LOAD comes here, so this is the one
+    // seen while an online track downloads.)
+    if snap.loading.is_some() {
+        let (x0, x1) = (i.max.x + 18.0 * u, title_area.max.x - 10.0 * u);
+        if x1 > x0 + 40.0 * u {
+            label(ui, Pos2::new(x0, i.center().y - 3.0 * u), Align2::LEFT_CENTER, "LOADING", 20.0, u, BARS_ORANGE);
+            let track = Rect::from_min_max(Pos2::new(x0, i.max.y + 2.0 * u), Pos2::new(x1, i.max.y + 5.0 * u));
+            p.rect_filled(track, 0.0, Color32::from_gray(60));
+            let t = ui.input(|inp| inp.time) as f32;
+            let seg = track.width() * 0.3;
+            let at = track.min.x + (t * 0.9).fract() * (track.width() + seg) - seg;
+            let lit = Rect::from_min_max(Pos2::new(at.max(track.min.x), track.min.y), Pos2::new((at + seg).min(track.max.x), track.max.y));
+            if lit.width() > 0.0 { p.rect_filled(lit, 0.0, BARS_ORANGE); }
+            ui.ctx().request_repaint();
+        }
+    }
+
     // BEAT LOOP / KEY SHIFT / BEAT JUMP touch keys: each opens its panel
     // under the waveform (again, or another key, closes or swaps it).
     let open = panel(ctx);
