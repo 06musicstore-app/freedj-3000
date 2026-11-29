@@ -877,6 +877,9 @@ struct DeckApp {
     /// column count), or None for the track's own.
     stem_wave_key:     Option<(usize, [u32; 3], usize)>,
     pub loading:       Option<String>,
+    /// A track being downloaded before it can load (the online catalogue):
+    /// LOADING shows from the press, not only once decoding starts.
+    fetching:          Option<String>,
     /// Counts LOADs; an in-flight load stops when it is no longer the latest.
     load_gen:          Arc<AtomicU64>,
     play_on_load:      bool,      // dev autoload: start playback once the load lands
@@ -1333,6 +1336,7 @@ impl DeckApp {
             stems_job: None,
             stem_wave_key: None,
             loading: None,
+            fetching: None,
             load_gen: Arc::new(AtomicU64::new(0)),
             play_on_load: false,
             jog_offset:        0.0,
@@ -1411,16 +1415,28 @@ impl DeckApp {
     fn apply(&mut self, ev: Event) {
         log::debug!("event: {ev:?}");
         // A FOLLOW deck mirrors another player: nothing here moves it.
-        if self.follow.is_some() && matches!(ev, Event::Deck(_) | Event::Load { .. } | Event::LoadData { .. }) { return; }
+        if self.follow.is_some() && matches!(ev, Event::Deck(_) | Event::Load { .. } | Event::LoadData { .. } | Event::LoadFailed { .. }) { return; }
         match ev {
             Event::Load { path, play } => match self.load_track(&path, None) {
                 Ok(()) => self.play_on_load = play,
                 Err(e) => log::warn!("load {}: {e:#}", path.display()),
             },
-            Event::LoadData { name, data, play } => match self.load_data(name.clone(), data.0) {
-                Ok(()) => self.play_on_load = play,
-                Err(e) => log::warn!("load {name}: {e:#}"),
-            },
+            Event::LoadData { name, data, play } => {
+                // A download a newer LOAD superseded: drop it.
+                if self.fetching.as_ref().is_some_and(|f| *f != name) { log::info!("load {name}: superseded"); return; }
+                self.fetching = None;
+                match self.load_data(name.clone(), data.0) {
+                    Ok(()) => self.play_on_load = play,
+                    Err(e) => log::warn!("load {name}: {e:#}"),
+                }
+            }
+            Event::LoadFailed { name, why } => {
+                log::warn!("load {name}: {why}");
+                if self.fetching.as_deref() == Some(name.as_str()) {
+                    self.fetching = None;
+                    self.notify("COULD NOT LOAD THE TRACK");
+                }
+            }
             Event::Deck(ControlEvent::Play)  => { self.lock_in_play(); log::info!("playing"); }
             Event::Deck(ControlEvent::Pause) => { self.audio.playing.store(false, Ordering::Relaxed); log::info!("paused"); }
             Event::Deck(ControlEvent::PlayPause) => {
@@ -2870,6 +2886,10 @@ impl DeckApp {
         prep.stream(name, path, dec, grid_cue, t0, tx, Some(cached))
     }
 
+    /// The track on its way in, for the LOADING readout: decoding, or still
+    /// downloading.
+    fn in_flight(&self) -> Option<&str> { self.loading.as_deref().or(self.fetching.as_deref()) }
+
     /// Load a track from the online catalogue: fetched whole by the
     /// platform, then handed back as `Event::LoadData` and loaded as bytes.
     fn load_catalog(&mut self, id: &str, title: &str, artist: &str) -> Result<()> {
@@ -2878,9 +2898,10 @@ impl DeckApp {
         let name = format!("{}.{}", shown.replace(['/', '\\'], "-"), cat.extension());
         log::info!("{}: fetching {name:?}", cat.name());
         let source = cat.name().to_string();
+        self.fetching = Some(name.clone());
         cat.fetch(id, Box::new(move |r| match r {
             Ok(data) => { let _ = tx.send(Event::LoadData { name, data: TrackData(data), play: false }); }
-            Err(e) => log::warn!("{source}: {name}: {e}"),
+            Err(e) => { let _ = tx.send(Event::LoadFailed { name, why: format!("{source}: {e}") }); }
         }));
         Ok(())
     }
@@ -4314,7 +4335,7 @@ impl DeckApp {
             snap.link_peers = self.link.peers_summary();
         }
         snap.ip_line = ip_line;
-        snap.loading = self.loading.as_deref();
+        snap.loading = self.loading.as_deref().or(self.fetching.as_deref());   // in_flight(), field by field
         if let Some(st) = self.follow_view() { follow_overlay(&st, &mut snap); }
         Self::fill_waves(&mut snap, &self.waveform, &self.link, &self.remote, self.browser.db_handle(), &self.egui_ctx, self.screen_mode == ScreenMode::Info);
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
@@ -4490,7 +4511,7 @@ impl DeckApp {
         self.full_rate = self.idle_fps.is_none()
             || self.frame_count < 120
             || self.audio.playing.load(Ordering::Relaxed)
-            || self.loading.is_some()
+            || self.in_flight().is_some()
             || self.transport.preview
             || egui_animating
             || self.browser.db_pending()
@@ -4499,7 +4520,7 @@ impl DeckApp {
         // or touched in the last AWAKE_IDLE.  An idle deck on the desk then lets
         // iOS dim and lock the iPad (a lit screen at full brightness is most of
         // the battery drain and heat of an app sitting idle).
-        let awake = self.audio.playing.load(Ordering::Relaxed) || self.loading.is_some()
+        let awake = self.audio.playing.load(Ordering::Relaxed) || self.in_flight().is_some()
             || frame_start.duration_since(self.last_input) < AWAKE_IDLE;
         if awake != self.keep_awake {
             self.keep_awake = awake;
@@ -4577,7 +4598,7 @@ impl DeckApp {
             snap.link_peers = self.link.peers_summary();
         }
         snap.ip_line = ip_line;
-        snap.loading = self.loading.as_deref();
+        snap.loading = self.loading.as_deref().or(self.fetching.as_deref());   // in_flight(), field by field
         if let Some(st) = follow_st { follow_overlay(&st, &mut snap); }
         Self::fill_waves(&mut snap, &self.waveform, &self.link, &self.remote, self.browser.db_handle(), &self.egui_ctx, self.screen_mode == ScreenMode::Info);
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
@@ -6943,6 +6964,50 @@ mod load_off_frame_tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(d.audio.len(), SR as usize * 3 * 2, "the whole track");
+    }
+
+    /// LOADING shows from the press of LOAD on a catalogue track, through
+    /// the download, not only once decoding starts; a failed download takes
+    /// it down and says so; a download a newer LOAD superseded is dropped.
+    #[test]
+    fn loading_shows_through_a_catalogue_download() {
+        type Pending = std::cell::RefCell<Vec<crate::catalog::Done<Vec<u8>>>>;
+        struct Slow(Pending);
+        impl crate::catalog::Catalog for Slow {
+            fn name(&self) -> &str { "TEST" }
+            fn list(&self, _: &str, done: crate::catalog::Done<crate::catalog::CatalogList>) { done(Err("none".into())) }
+            fn search(&self, _: &str, done: crate::catalog::Done<Vec<crate::catalog::CatalogTrack>>) { done(Ok(Vec::new())) }
+            fn fetch(&self, _: &str, done: crate::catalog::Done<Vec<u8>>) { self.0.borrow_mut().push(done) }
+            fn extension(&self) -> &str { "wav" }
+        }
+        let load = |d: &mut DeckApp, title: &str| { let _ = d.load_selected(crate::browser::Load::Catalog { id: title.into(), title: title.into(), artist: String::new() }); };
+        let mut d = deck(2.0);
+        let slow = std::rc::Rc::new(Slow(Default::default()));
+        let (tx, rx) = mpsc::channel();
+        d.catalog = Some((slow.clone(), tx));
+
+        load(&mut d, "One");
+        assert_eq!(d.in_flight(), Some("One.wav"), "LOADING from the press, while it downloads");
+        assert!(d.loading.is_none(), "nothing decoding yet");
+        (slow.0.borrow_mut().pop().unwrap())(Err("HTTP 404".into()));
+        d.apply(rx.try_recv().expect("the failure comes back"));
+        assert_eq!(d.in_flight(), None, "a failed download takes LOADING down");
+        assert_eq!(d.notice.as_ref().map(|(m, _)| m.as_str()), Some("COULD NOT LOAD THE TRACK"));
+
+        load(&mut d, "One");
+        load(&mut d, "Two");
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("t.wav");
+        super::stream_load_tests::wav(&wav, SR, 1.0, 0.0);
+        let first = slow.0.borrow_mut().remove(0);
+        first(Ok(std::fs::read(&wav).unwrap()));
+        d.apply(rx.try_recv().expect("One's download comes back"));
+        assert!(d.loading.is_none(), "One was superseded: not loaded");
+        assert_eq!(d.in_flight(), Some("Two.wav"), "still LOADING the newer track");
+        (slow.0.borrow_mut().pop().unwrap())(Ok(std::fs::read(&wav).unwrap()));
+        d.apply(rx.try_recv().expect("Two's download comes back"));
+        assert_eq!(d.in_flight(), Some("Two.wav"), "LOADING carries on through the decode");
+        assert!(d.loading.is_some());
     }
 
     /// A track handed over as bytes (a browser has no files) loads like a

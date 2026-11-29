@@ -23,6 +23,9 @@ pub enum Event {
     /// fetched or dropped file); `name` gives its title and format (by
     /// extension).
     LoadData { name: String, data: TrackData, play: bool },
+    /// The fetch for a `LoadData` failed (a catalogue download): the LOADING
+    /// readout it showed comes down and the deck says so.
+    LoadFailed { name: String, why: String },
 }
 
 /// A whole audio file in memory.
