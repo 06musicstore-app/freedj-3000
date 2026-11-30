@@ -158,8 +158,11 @@ impl StemBank {
         use crate::snapshot::SplitMap;
         let (len, bins) = (self.len(), SplitMap::BINS);
         let mut m = SplitMap::EMPTY;
+        // In u64: `i * len` passes 2^32 for any track over ~1:30 (stereo,
+        // 48 kHz), and a browser's usize is 32 bits, where it wrapped and
+        // the map showed each split stretch in three places at once.
         for i in 0..bins {
-            if self.range_ready(i * len / bins..(i + 1) * len / bins) { m.set(i) }
+            if self.range_ready(map_bin(i, len, bins)..map_bin(i + 1, len, bins)) { m.set(i) }
         }
         m
     }
@@ -1134,6 +1137,10 @@ fn sha256_file(p: &Path) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 
+
+/// Where bin `i` of `bins` starts in `len` samples, for the split map.
+fn map_bin(i: usize, len: usize, bins: usize) -> usize { (i as u64 * len as u64 / bins as u64) as usize }
+
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)] // one-range blocks are the common case
 mod tests {
@@ -1235,6 +1242,20 @@ mod tests {
     /// a stopped writer left is forgotten and filled again whole.
     /// The screen's map of a bank split in the middle: only the written
     /// pages show as split, and the rest as the two gaps either side.
+    /// The map's bins over a long track: `i * len` passes 2^32 here
+    /// (8:47 of stereo at 44.1 kHz), and in a browser's 32-bit usize it
+    /// wrapped, showing each split stretch in three places; every bin must
+    /// land where it lies in the track.
+    #[test]
+    fn the_split_map_bins_hold_over_a_long_track() {
+        let len = 46_515_456usize;
+        let bins = crate::snapshot::SplitMap::BINS;
+        assert_eq!(super::map_bin(0, len, bins), 0);
+        assert_eq!(super::map_bin(bins, len, bins), len);
+        assert_eq!(super::map_bin(92, len, bins), 16_716_492, "bin 92: 36 % of the way, not wrapped round");
+        assert!((1..=bins).all(|i| super::map_bin(i, len, bins) > super::map_bin(i - 1, len, bins)), "in order");
+    }
+
     #[test]
     fn the_split_map_marks_only_written_audio() {
         let n = 8 * PAGE;

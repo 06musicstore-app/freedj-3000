@@ -17,6 +17,7 @@
 
 mod audio;
 mod audius;
+mod logs;
 #[cfg(target_feature = "atomics")]
 mod workers;
 #[cfg(target_feature = "atomics")]
@@ -101,7 +102,7 @@ pub fn start() {
     // the deck starts on the page's thread only.
     if js_sys::global().dyn_into::<web_sys::Window>().is_err() { return; }
     console_error_panic_hook::set_once();
-    let _ = console_log::init_with_level(log::Level::Info);
+    logs::init();
     log::info!("OpenDeck in the browser ({})", if cfg!(target_feature = "atomics") { "threaded: jobs on workers, sound in an AudioWorklet" } else { "one thread" });
 
     let cfg = Config {
