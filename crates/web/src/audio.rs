@@ -8,7 +8,9 @@
 //! a busy page can make it skip.
 //!
 //! Browsers start audio suspended until the page is touched, so the first
-//! pointer or key press resumes it.
+//! pointer or key press resumes it. The page has the context too
+//! (`window.opendeckAudio`): it shows a TURN ON SOUND button while the
+//! context isn't running (index.html), and never blocks the deck.
 
 use anyhow::{anyhow, Result};
 use opendeck_app::{AudioOut, Format, Render, RenderSource, Running};
@@ -30,6 +32,10 @@ impl WebAudioOut {
         let opts = web_sys::AudioContextOptions::new();
         opts.set_latency_hint(&JsValue::from_str("interactive"));
         let ctx = AudioContext::new_with_context_options(&opts).map_err(|e| log::error!("no Web Audio: {e:?}")).ok();
+        // For the page's button.
+        if let (Some(w), Some(c)) = (web_sys::window(), &ctx) {
+            let _ = js_sys::Reflect::set(&w, &"opendeckAudio".into(), c);
+        }
         WebAudioOut { ctx }
     }
 }
@@ -91,7 +97,9 @@ fn resume_on_touch(ctx: &AudioContext) -> Closure<dyn FnMut()> {
         })
     };
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        for ev in ["pointerdown", "keydown", "touchstart"] {
+        // The release as well as the press: Safari takes a tap's end, not
+        // its start, as leave to play.
+        for ev in ["pointerdown", "pointerup", "touchend", "click", "keydown"] {
             let _ = doc.add_event_listener_with_callback(ev, resume.as_ref().unchecked_ref());
         }
     }

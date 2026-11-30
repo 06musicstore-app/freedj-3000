@@ -10,18 +10,24 @@
        !important: winit sets the canvas's size inline when it creates it,
        and an inline size would pin it there. */
     canvas { display: block; width: 100vw !important; height: 100vh !important; outline: none; }
-    /* CONTROLS: the whole deck (jog, keys, tempo fader) or the screen alone. */
-    #controls {
-      position: fixed; top: 10px; right: 10px; z-index: 1;
+    /* Top right, over the deck: SOUND while there is none, and CONTROLS
+       (the whole deck: jog, keys, tempo fader; or the screen alone). */
+    #bar { position: fixed; top: 10px; right: 10px; z-index: 1; display: flex; gap: 8px; }
+    #bar button {
       font: 600 11px/1 system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase;
       color: #ccc; background: rgba(30, 30, 32, .8); border: 1px solid #444; border-radius: 6px;
       padding: 7px 10px; cursor: pointer; opacity: .55; transition: opacity .15s;
     }
-    #controls:hover, #controls:focus-visible { opacity: 1; }
+    #bar button:hover, #bar button:focus-visible { opacity: 1; }
+    #bar #sound { color: #111; background: #ff8a1f; border-color: #ff8a1f; opacity: 1; }
+    #bar #sound[hidden] { display: none; }
   </style>
 </head>
 <body>
-  <button id="controls" type="button" title="Show or hide the deck's controls (F)"></button>
+  <div id="bar">
+    <button id="sound" type="button" hidden title="Browsers keep a page silent until you click or press a key">Turn on sound</button>
+    <button id="controls" type="button" title="Show or hide the deck's controls (F)"></button>
+  </div>
   <script>
     // wgpu 22 reads GPUSupportedLimits.maxInterStageShaderComponents, which
     // browsers have removed (it reads undefined and wgpu panics), and passes
@@ -75,6 +81,22 @@
       if (e.code === "KeyF" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== button) { on = !on; show(); }
     }, true);
     setInterval(() => { const v = saved(); if (v !== null && v !== on) { on = v; show(); } }, 500);
+
+    // SOUND: shown whenever the deck's audio isn't running (before the
+    // first click or key, or after iOS interrupts it). Any click or key on
+    // the page starts it too (audio.rs); the button says it is needed.
+    // Looked at, not only listened for: the context is made after this runs.
+    const sound = document.getElementById("sound");
+    const showSound = () => {
+      const ctx = window.opendeckAudio;
+      sound.hidden = !ctx || ctx.state === "running";
+    };
+    sound.addEventListener("click", async () => {
+      try { await window.opendeckAudio?.resume(); } catch (e) { console.warn("sound:", e); }
+      showSound();
+      document.querySelector("canvas")?.focus();   // keys go back to the deck
+    });
+    setInterval(showSound, 300);
 
     // The deck reads its starting state from here.
     window.opendeckControls = on;
