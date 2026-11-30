@@ -45,6 +45,10 @@ pub trait Separator {
     /// `mix`: planar stereo, `2 × segment`, normalised, 44.1 kHz.
     /// `out`: planar `8 × segment`: drums L R, bass L R, other L R, vocals L R.
     fn run(&mut self, mix: &[f32], out: &mut [f32]) -> Result<()>;
+    /// What a chunk is expected to take, seconds, before this split has
+    /// timed one (the last split's, say), so the first run is aimed as
+    /// close ahead of the playhead as later ones. None: 2 s, a CPU's guess.
+    fn chunk_hint(&self) -> Option<f64> { None }
 }
 
 /// A stem model the platform provides itself, where none of the built-in
@@ -177,7 +181,7 @@ pub fn separate(track: &[f32], deck_sr: u32, sep: &mut dyn Separator, job: &Job,
     };
     let mut timing = Timing { ..Default::default() };
     if let Some(f) = job.on_start { f(geo.chunks); }
-    let mut st = RunState { input: vec![0f32; 2 * seg], output: vec![0f32; 8 * seg], chunk_s: None };
+    let mut st = RunState { input: vec![0f32; 2 * seg], output: vec![0f32; 8 * seg], chunk_s: sep.chunk_hint() };
 
     // Where the last run was aimed, and the playhead then.  While the
     // playhead stays put the next run aims at the same place: a look-ahead
@@ -244,13 +248,29 @@ impl Geometry {
         }
     }
     /// Deck frames the playhead moves while a chunk is computed, and a
-    /// second's margin: 3 s for the first chunk, before one is timed.
-    fn look(&self, chunk_s: Option<f64>) -> usize {
-        ((chunk_s.unwrap_or(2.0) * 1.5 + 1.0) * self.deck_sr as f64) as usize
-    }
+    /// margin: see [`look_secs`].
+    fn look(&self, chunk_s: Option<f64>) -> usize { (look_secs(chunk_s) * self.deck_sr as f64) as usize }
 }
 
 struct RunState { input: Vec<f32>, output: Vec<f32>, chunk_s: Option<f64> }
+
+/// How far ahead of the playhead a run starts, seconds, for a chunk that
+/// takes `chunk_s` to compute: far enough that its stems are in before the
+/// playhead gets there. The stretch in between plays as the original, so
+/// shorter is better, as far as the model's speed allows:
+/// - a slow model (2 s a chunk or more: a CPU, the Pi): 1.5 × the chunk
+///   and a second, for chunk times that wander;
+/// - a fast one (a GPU, the browser's ~0.9 s): 1.25 × and a quarter
+///   second, ~1.4 s, where the slow margin left ~2.4 s of the original
+///   after every jump;
+/// - not timed yet and no hint: 4 s.
+fn look_secs(chunk_s: Option<f64>) -> f64 {
+    match chunk_s {
+        None => 4.0,
+        Some(c) if c >= 2.0 => c * 1.5 + 1.0,
+        Some(c) => c * 1.25 + 0.25,
+    }
+}
 
 /// One run from the chunk holding deck frame `from` (a page boundary):
 /// writes from `from` until a written page, the track's end, or the
@@ -824,6 +844,39 @@ mod tests {
         split(&track, sr, &mut Fake { seg: 10_000, calls: 0 }, &job).unwrap();
         let first_s = RAN.with(|r| r.borrow()[0]) as f64 * 7_500.0 / 44_100.0;
         assert!((1.5..2.0).contains(&first_s), "first chunk at {first_s:.2}s: at the playhead (2 s), less the run-in");
+    }
+
+    /// How far ahead a run starts: a slow model's margin as before, a fast
+    /// one's (a GPU) tight, so after a jump the original plays ~1.4 s, not
+    /// ~2.4 s; 4 s while nothing is known.
+    #[test]
+    fn a_fast_model_starts_runs_closer_to_the_playhead() {
+        assert_eq!(super::look_secs(None), 4.0);
+        assert_eq!(super::look_secs(Some(7.5)), 12.25, "the Pi: unchanged");
+        assert_eq!(super::look_secs(Some(2.0)), 4.0, "2 s a chunk: unchanged");
+        let gpu = super::look_secs(Some(0.9));
+        assert!((gpu - 1.375).abs() < 1e-9, "the browser's GPU: {gpu}");
+        assert!(gpu > 0.9, "still more than a chunk's time: the stems are in before the playhead");
+    }
+
+    /// A separator's hint of its chunk time aims the first run before any
+    /// chunk is timed: with 0.9 s, ~1.4 s ahead of the playhead, not 4 s.
+    #[test]
+    fn a_chunk_hint_aims_the_first_run() {
+        struct Hinted(Fake);
+        impl Separator for Hinted {
+            fn segment(&self) -> usize { self.0.segment() }
+            fn run(&mut self, mix: &[f32], out: &mut [f32]) -> Result<()> { self.0.run(mix, out) }
+            fn chunk_hint(&self) -> Option<f64> { Some(0.9) }
+        }
+        let sr = 48_000;
+        let track = tone(sr as usize * 20, sr);
+        let ph = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(2 * sr as u64 * 2));
+        let job = Job { playhead: Some(ph), on_chunk: Some(record), ..Default::default() };
+        RAN.with(|r| r.borrow_mut().clear());
+        split(&track, sr, &mut Hinted(Fake { seg: 10_000, calls: 0 }), &job).unwrap();
+        let first_s = RAN.with(|r| r.borrow()[0]) as f64 * 7_500.0 / 44_100.0;
+        assert!((2.9..3.4).contains(&first_s), "first chunk at {first_s:.2}s (playhead 2 s + 1.375 s, less the run-in)");
     }
 
     /// The split with the deck's playhead: it starts just ahead of it (the

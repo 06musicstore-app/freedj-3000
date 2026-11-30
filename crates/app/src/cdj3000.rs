@@ -1192,11 +1192,12 @@ const EQ_TEXT: Color32 = Color32::from_rgb(125, 137, 145);
 fn face(ui: &Ui, r: Rect, c: Color32) { ui.painter().rect_filled(r, 0.0, c); }
 
 /// The one status line across the stem keys, if any: how far a split has
-/// got, and whether the playhead is hearing stems or still the original.
-pub(crate) fn stems_status(v: &StemsView, here: bool) -> Option<String> {
+/// got. (Where the playhead is in audio not split yet, the keys say so by
+/// their darker blue; the gap after a jump is a second or so on a fast
+/// model, too short to need words.)
+pub(crate) fn stems_status(v: &StemsView, _here: bool) -> Option<String> {
     Some(match v.state {
-        StemsState::Splitting(p) if here => format!("SPLITTING {p}%"),
-        StemsState::Splitting(p) => format!("ORIGINAL HERE · SPLITTING {p}%"),
+        StemsState::Splitting(p) => format!("SPLITTING {p}%"),
         StemsState::Loading => "LOADING".into(),
         StemsState::Downloading(p) => format!("DOWNLOADING {p}%"),
         StemsState::Preparing => "PREPARING".into(),
@@ -3058,10 +3059,11 @@ mod stems_panel_tests {
         assert!(snap.stems.split_at(0.25));
         assert_eq!(stems_status(&snap.stems, true).as_deref(), Some("SPLITTING 50%"));
 
-        // In the half not split yet: it says the original is playing ...
+        // In the half not split yet: the same line (the keys' darker blue
+        // says the original is playing) ...
         snap.position = 750_000;
         assert!(!snap.stems.split_at(0.75));
-        assert_eq!(stems_status(&snap.stems, false).as_deref(), Some("ORIGINAL HERE · SPLITTING 50%"));
+        assert_eq!(stems_status(&snap.stems, false).as_deref(), Some("SPLITTING 50%"));
         // ... and a tap on DRUMS still mutes them, for when the stems land.
         click(&ctx, &snap, &lay, lay.stems_key.center());
         assert_eq!(panel(&ctx), Panel::Stems);

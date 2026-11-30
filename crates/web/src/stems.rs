@@ -17,7 +17,7 @@ use opendeck_app::{Fetch, PlatformModel, Separator};
 use opendeck_demucs::spec;
 use realfft::num_complex::Complex32;
 use realfft::RealFftPlanner;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
@@ -44,6 +44,9 @@ pub struct WebStems {
     state: Arc<Mutex<Fetch>>,
     asked: AtomicBool,
     tx: Sender<Ask>,
+    /// The last chunk's time, ms (0: none yet), so the next split's first
+    /// run is aimed as close ahead of the playhead as the rest.
+    chunk_ms: Arc<AtomicU64>,
 }
 
 impl WebStems {
@@ -52,7 +55,7 @@ impl WebStems {
         let (tx, rx) = channel();
         let state = Arc::new(Mutex::new(Fetch::Idle));
         wasm_bindgen_futures::spawn_local(serve(rx, Arc::clone(&state)));
-        Arc::new(WebStems { state, asked: AtomicBool::new(false), tx })
+        Arc::new(WebStems { state, asked: AtomicBool::new(false), tx, chunk_ms: Arc::new(AtomicU64::new(0)) })
     }
 }
 
@@ -70,7 +73,7 @@ impl PlatformModel for WebStems {
     fn state(&self) -> Fetch { self.state.lock().map(|s| s.clone()).unwrap_or(Fetch::Idle) }
 
     fn separator(&self) -> anyhow::Result<Box<dyn Separator>> {
-        Ok(Box::new(WebSeparator { tx: self.tx.clone(), planner: RealFftPlanner::new(), checked: false }))
+        Ok(Box::new(WebSeparator { tx: self.tx.clone(), planner: RealFftPlanner::new(), checked: false, chunk_ms: Arc::clone(&self.chunk_ms) }))
     }
 }
 
@@ -80,12 +83,21 @@ struct WebSeparator {
     planner: RealFftPlanner<f32>,
     /// The first chunk's stems were checked against its mix (the log).
     checked: bool,
+    chunk_ms: Arc<AtomicU64>,
 }
 
 impl Separator for WebSeparator {
     fn segment(&self) -> usize { SEG }
 
+    /// The last chunk's time; a second before any (a GPU's ~0.9 s, not a
+    /// CPU's 2 s guess).
+    fn chunk_hint(&self) -> Option<f64> {
+        let ms = self.chunk_ms.load(Ordering::Relaxed);
+        Some(if ms == 0 { 1.0 } else { ms as f64 / 1000.0 })
+    }
+
     fn run(&mut self, mix: &[f32], out: &mut [f32]) -> anyhow::Result<()> {
+        let t0 = js_sys::Date::now();
         anyhow::ensure!(mix.len() == 2 * SEG && out.len() == 8 * SEG, "chunk of {} / {} samples", mix.len(), out.len());
         let (fq, t) = (spec::BINS, spec::frames(SEG));
         // The spectrogram, complex as channels (ch0 re, ch0 im, ch1 re,
@@ -120,6 +132,7 @@ impl Separator for WebSeparator {
                 for i in 0..SEG { o[i] = w[i] + b[i]; }
             }
         }
+        self.chunk_ms.store((js_sys::Date::now() - t0).max(1.0) as u64, Ordering::Relaxed);
         if !self.checked {
             self.checked = true;
             let _ = self.tx.send(Ask::Note(format!("stems: first chunk, the stems sum to the mix within {:.1} dB", residual_db(mix, out))));
