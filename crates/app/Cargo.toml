@@ -90,9 +90,15 @@ midir             = { workspace = true }
 
 # The XDJ-1000MK2's panel through an fx2 logic analyser running
 # tools/panel-bus/fx2/bridge.c (surface/xdjpanel.rs, OPENDECK_XDJPANEL=fx2):
-# libusb for its bulk endpoints.
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# libusb for its bulk endpoints.  On macOS it is built in (`vendored`: the
+# source in libusb1-sys), so the app runs on a Mac without it; otherwise the
+# build takes Homebrew's if there is one, by its path, and the app does not
+# start without that file (tools/ci/check-macos-libs.sh checks).  Linux uses
+# the system's.
+[target.'cfg(target_os = "linux")'.dependencies]
 rusb              = "0.9"
+[target.'cfg(target_os = "macos")'.dependencies]
+rusb              = { version = "0.9", features = ["vendored"] }
 
 # Android: a NativeActivity app (deploy/android/), entry point `android_main`.
 [target.'cfg(target_os = "android")'.dependencies]

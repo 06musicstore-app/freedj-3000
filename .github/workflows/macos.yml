@@ -9,8 +9,11 @@ name: macOS build
 #
 # Each architecture builds natively on its own runner (macos-15 is arm64,
 # macos-15-intel is x86_64), so both binaries get a real `--version` smoke
-# test; a last job glues them together with lipo. No system libraries are
-# needed: cpal uses CoreAudio, wgpu uses Metal, midir uses CoreMIDI, and
+# test; a last job glues them together with lipo. Nothing has to be
+# installed to run it, and tools/ci/check-macos-libs.sh checks that, for each
+# binary and for the app in the finished zip: libusb (the XDJ panel) is built
+# in (the runners have Homebrew's, which the releases up to 0.3.39 needed),
+# cpal uses CoreAudio, wgpu uses Metal, midir uses CoreMIDI, and
 # crates/timestretch/build.rs always vendors Rubber Band on Apple (vDSP FFT,
 # so it links the Accelerate framework).
 #
@@ -104,6 +107,7 @@ jobs:
           file target/release/opendeck
           echo "linked libraries:"
           otool -L target/release/opendeck
+          tools/ci/check-macos-libs.sh target/release/opendeck
           mkdir -p out && cp target/release/opendeck "out/opendeck-${{ matrix.arch }}"
 
       - name: Upload binary
@@ -225,6 +229,17 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$D" "out/$NAME.zip"
           ls -l out/*.zip
           echo "zip=out/$NAME.zip" >> "$GITHUB_OUTPUT"
+
+      # What a user gets: the app as unpacked from the zip, both
+      # architectures, with nothing of Homebrew's in reach.
+      - name: Check the app runs on a Mac with nothing installed
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          ditto -x -k "${{ steps.pkg.outputs.zip }}" "$RUNNER_TEMP/unpacked"
+          APP="$(find "$RUNNER_TEMP/unpacked" -maxdepth 2 -name OpenDeck.app)"
+          lipo "$APP/Contents/MacOS/opendeck" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$APP"
+          tools/ci/check-macos-libs.sh "$APP"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

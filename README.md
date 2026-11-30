@@ -739,4 +739,6 @@ any sentence in this README it makes false.
 
 GPL-2.0-or-later. If you build a product with this, the product must be open source. That is intentional.
 
+The macOS app has [libusb](https://libusb.info) 1.0.27 built in (LGPL-2.1-or-later; its source is in the [`libusb1-sys`](https://crates.io/crates/libusb1-sys/0.7.0) crate).
+
 Protocol implementations (ProDJ Link, timecode formats) are based on publicly documented reverse-engineered specifications and are not subject to any Pioneer trademark or patent claims we are aware of. If you believe otherwise, open an issue.

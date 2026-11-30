@@ -69,6 +69,39 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace -- --skip timestretch_realtime_factor
 
+  # The Mac app needs nothing installed. Releases build it only at a tag
+  # (macos.yml), too late to find that it doesn't start elsewhere, so every
+  # push builds it here and checks. Homebrew's libusb is there on purpose:
+  # a build that picks it up must fail.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'   # as macos.yml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Homebrew's libusb, for the build not to use
+        run: |
+          brew list libusb >/dev/null 2>&1 || brew install libusb
+          brew list pkgconf >/dev/null 2>&1 || brew install pkgconf
+          pkg-config --libs libusb-1.0
+
+      - name: Set up Rust toolchain
+        run: rustup show
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Build opendeck
+        run: cargo build -p opendeck-app --bin opendeck
+
+      - name: Check it runs on a Mac with nothing installed
+        run: tools/ci/check-macos-libs.sh target/debug/opendeck
+
   # The browser version (crates/web): a release build and the site around
   # it. On PRs too, so a broken web build shows in review; uploaded for
   # Pages only from main.
