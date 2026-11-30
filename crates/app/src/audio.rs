@@ -2519,9 +2519,15 @@ mod back_pressure_tests {
         let ms = |f: usize| f as f64 / sr as f64 * 1000.0;
         eprintln!("queued ahead (ring + stretcher): {:.1} ms capped, {:.1} ms filling the ring", ms(capped), ms(full));
         assert_eq!(under, 0, "underruns while playing steadily");
-        // In ring frames: the old fill kept >= 6 144 samples (3 072 frames)
-        // queued, the target ~1 400 frames; the stretcher's part is the same.
-        assert!(full >= capped + 1_500, "the short ring saves {} frames", full as i64 - capped as i64);
+        // The old fill tops the ring up from its size less the back-pressure
+        // slots, the capped one from its target: that much apart (1 664
+        // frames), the stretcher's part being about the same.  Less one
+        // request of the output's: the ring empties 256 frames at a time, so
+        // either peak lands a step either way with how the threads fall (CI
+        // measured 1 489, every time, against a fixed 1 500).
+        let apart = (RING_BUFFER_SAMPLES + 1 - back_pressure_slots(1.0, 2) - fill_target(1.0, 512, sr, 2).unwrap()) / 2;
+        assert_eq!(apart, 1_664);
+        assert!(full >= capped + apart - 256, "the short ring saves {} frames of {apart}", full as i64 - capped as i64);
     }
 
     /// The Pi's dropouts, end to end: a deck playing at 1x into a stand-in
