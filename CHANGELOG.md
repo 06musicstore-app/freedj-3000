@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.41] — 2026-11-30
+
+### Fixed
+- macOS: the app did not start on a Mac without Homebrew's libusb
+  ("Library not loaded: …/libusb-1.0.0.dylib"), on Apple Silicon and on
+  Intel, though only the XDJ panel's fx2 transport uses it. It is built in
+  now, and nothing has to be installed. 0.3.35, 0.3.39 and 0.3.40 are
+  affected: update, or `brew install libusb`.
+
+### Changed
+- CI checks that the Mac app needs nothing installed: every library it
+  loads, each architecture, the macOS version it asks for, and that it
+  starts with Homebrew out of reach (`tools/ci/check-macos-libs.sh`). It
+  runs on pushes that build, and on the app in a release's finished zip.
+
 ## [0.3.40] — 2026-11-29
 
 ### Added
