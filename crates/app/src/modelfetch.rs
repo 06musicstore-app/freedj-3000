@@ -109,8 +109,21 @@ impl Fetch {
 static STATE: Mutex<Fetch> = Mutex::new(Fetch::Idle);
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The fetch's state now.
-pub fn state() -> Fetch { STATE.lock().map(|s| s.clone()).unwrap_or(Fetch::Idle) }
+/// The fetch's state now (the platform's own model's, where it has one).
+pub fn state() -> Fetch {
+    if let Some(p) = super::separate::platform_model() { return p.state(); }
+    STATE.lock().map(|s| s.clone()).unwrap_or(Fetch::Idle)
+}
+
+/// What the model download comes to, bytes: the platform's own model's,
+/// else this build's.
+pub fn download_bytes() -> u64 {
+    super::separate::platform_model().map_or(MODEL.zip_bytes, |p| p.download_bytes())
+}
+
+/// The fetch waits for a download on this platform (iOS, or a platform
+/// model), rather than finding the model on disk or not at all.
+pub fn downloads() -> bool { cfg!(target_os = "ios") || super::separate::platform_model().is_some() }
 
 fn set(s: Fetch) {
     if let Ok(mut g) = STATE.lock() { *g = s; }
@@ -125,6 +138,7 @@ pub fn installed(dir: &Path) -> bool {
 /// Make sure the model is (or will be) there: starts one background fetch
 /// per launch if it is missing.  Cheap to call every time stems are needed.
 pub fn ensure() {
+    if let Some(p) = super::separate::platform_model() { p.fetch(); return; }
     #[cfg(target_os = "ios")]
     {
         // Once per launch; the thread finds a model already there at once.

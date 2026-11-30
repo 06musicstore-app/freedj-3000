@@ -109,7 +109,7 @@ jobs:
       - name: Assemble the site
         run: |
           mkdir -p site/pkg site/pkg-mt
-          cp crates/web/www/{index.html,sw.js,worker.js,worklet.js,worklet-polyfill.js} site/
+          cp crates/web/www/{index.html,sw.js,worker.js,worklet.js,worklet-polyfill.js,stems.js} site/
           for p in pkg pkg-mt; do
             cp crates/web/www/$p/opendeck_web.js crates/web/www/$p/opendeck_web_bg.wasm site/$p/
           done

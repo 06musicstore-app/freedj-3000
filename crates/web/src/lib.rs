@@ -21,6 +21,8 @@ mod audius;
 mod workers;
 #[cfg(target_feature = "atomics")]
 mod worklet;
+#[cfg(target_feature = "atomics")]
+mod stems;
 
 use opendeck_app::{Config, Event, EventSlot, Platform, Spawn, TrackData, UiEvent};
 use std::cell::{Cell, RefCell};
@@ -67,6 +69,14 @@ fn jobs() -> Arc<dyn Spawn> { Arc::new(workers::Workers::new(2)) }
 #[cfg(not(target_feature = "atomics"))]
 fn jobs() -> Arc<dyn Spawn> { Arc::new(PageJobs) }
 
+/// The stem model: HTDemucs on WebGPU in the threaded build (a split waits
+/// on the page's model from a worker); none in the plain one, whose jobs run
+/// on the page's thread and could not wait for it.
+#[cfg(target_feature = "atomics")]
+fn stem_model() -> Option<Arc<dyn opendeck_app::PlatformModel>> { Some(stems::WebStems::start()) }
+#[cfg(not(target_feature = "atomics"))]
+fn stem_model() -> Option<Arc<dyn opendeck_app::PlatformModel>> { None }
+
 #[wasm_bindgen(start)]
 pub fn start() {
     // The threaded build's workers and worklet instantiate this module too:
@@ -106,6 +116,7 @@ pub fn start() {
         events: Some(Arc::clone(&events)),
         // Audius, as a SOURCE row (the native apps have no catalogue).
         catalog: Some(std::rc::Rc::new(audius::Audius)),
+        stem_model: stem_model(),
     };
     // The demo track, once the deck is up (run_on fills `events` first).
     wasm_bindgen_futures::spawn_local(load_demo(events));

@@ -11,6 +11,10 @@ crate-type = ["cdylib", "rlib"]
 # The whole crate is the browser host; natively it is empty.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 opendeck-app         = { path = "../app" }
+# The browser's stem model: the STFT before it and the inverse after, as
+# Demucs does them (the model itself runs in ONNX Runtime Web, www/stems.js).
+opendeck-demucs      = { path = "../demucs" }
+realfft              = "3"
 winit                = { workspace = true }
 # The browser draws through WebGPU: the waveform reads a storage buffer,
 # which WebGL2 has none of.  www/index.html patches one thing wgpu 22

@@ -41,7 +41,7 @@ impl StemsState {
     /// STEMS panel shows across its keys, so it is plain that a one-time
     /// download is under way and how far it has got.
     pub fn fetch_note(self) -> Option<String> {
-        let total = (crate::modelfetch::MODEL.zip_bytes / 1_000_000) as u32;   // MB, as the listing says
+        let total = ((crate::modelfetch::download_bytes() + 500_000) / 1_000_000) as u32;   // MB, as the listing says
         match self {
             StemsState::Downloading(p) => Some(format!("DOWNLOADING STEM MODEL  {} / {total} MB  ·  FIRST USE ONLY", total * p as u32 / 100)),
             StemsState::Preparing => Some("PREPARING STEM MODEL  ·  FIRST USE ONLY".into()),
@@ -52,8 +52,13 @@ impl StemsState {
     }
 
     /// The MENU's STEMS row while the model is fetched ("ON" otherwise).
+    /// Off, where turning it on starts a download (the browser's model, not
+    /// yet fetched): how big, before anyone turns it on.
     pub fn menu_value(self) -> Option<String> {
         match self {
+            StemsState::Off => crate::separate::platform_model()
+                .filter(|p| p.state() != crate::modelfetch::Fetch::Ready)
+                .map(|p| format!("OFF   (ON downloads the {} MB stem model)", (p.download_bytes() + 500_000) / 1_000_000)),
             StemsState::Downloading(p) => Some(format!("ON · DOWNLOADING MODEL {p}%")),
             StemsState::Preparing => Some("ON · PREPARING MODEL".into()),
             StemsState::Waiting => Some("ON · WAITING FOR NETWORK".into()),

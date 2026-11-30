@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -73,7 +72,12 @@ impl Workers {
 impl Spawn for Workers {
     fn spawn(&self, name: &str, job: Job) -> std::io::Result<()> {
         // Take an idle worker if there is one; else start one for this job.
-        let had_idle = self.shared.idle.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        let idle = &self.shared.idle;
+        let mut n = idle.load(Ordering::SeqCst);
+        let had_idle = loop {
+            if n == 0 { break false; }
+            match idle.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) { Ok(_) => break true, Err(now) => n = now }
+        };
         if !had_idle {
             // The new worker takes this job (or another queued one) first.
             self.start_worker().map_err(|e| std::io::Error::other(format!("{e:?}")))?;
@@ -116,6 +120,3 @@ pub fn asset(name: &str) -> String {
 fn build() -> String {
     js_sys::Reflect::get(&js_sys::global(), &"opendeckBuild".into()).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
-
-/// Is this the page's thread (not a worker or the worklet)?
-pub fn on_page() -> bool { js_sys::global().dyn_into::<web_sys::Window>().is_ok() }

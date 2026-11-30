@@ -16,6 +16,8 @@ mod dvs;
 pub use audio::Render;
 pub use audio_out::{AudioOut, Format, HostOutput, HostSlot, RenderSource, Running};
 pub use spawn::{Spawn, Spawner};
+pub use separate::{PlatformModel, Separator, MODEL_SR};
+pub use modelfetch::Fetch;
 mod browser;
 mod dbsession;
 mod framehost;
@@ -142,9 +144,10 @@ fn split_on_device(path: &std::path::Path, track: &Arc<Vec<f32>>, sr: u32, job: 
     split_trace(&format!("{} {} | {name} | {secs:.0}s track | start | {}", utc_now(), model::device(), mem()));
     // Refuse rather than be killed partway: what the model needs above what
     // the deck already uses (measured per model; see split_needs_mb).
+    // 0: not known here (no /proc: a browser, a Mac), so not refused.
     let (_, left) = model::memory_mb();
     let need = model::split_needs_mb();
-    if left < need {
+    if left > 0 && left < need {
         split_trace(&format!("  not enough memory: {left} MB left, needs {need} MB"));
         return Err(separate::NotEnoughMemory { need_mb: need, have_mb: left }.into());
     }
@@ -3143,6 +3146,16 @@ impl DeckApp {
             // On: look for the loaded track's stems now.  Off: drop them,
             // back to the plain track, and leave the STEMS pad mode.
             if self.settings.stems {
+                // A platform model (the browser's) downloads the moment
+                // STEMS goes on (the MENU said how big it is), not at the
+                // first split.
+                if separate::platform_model().is_some() {
+                    modelfetch::ensure();
+                    if !separate::model::present() {
+                        let mb = (modelfetch::download_bytes() + 500_000) / 1_000_000;
+                        self.notify(&format!("DOWNLOADING THE STEM MODEL  ·  {mb} MB"));
+                    }
+                }
                 let track = self.audio.current();
                 if !track.is_empty() { self.start_stems(&track, self.audio.channels as usize); }
             } else {
@@ -3164,7 +3177,10 @@ impl DeckApp {
             }
             else if self.stems_rx.is_some() { S::Loading }
             else if self.stems_no_memory { S::NoMemory }
-            else if self.stems_await_model {
+            // Waiting on the model: a split that asked for it, or the
+            // platform's model (the browser's) downloading since STEMS went on.
+            else if self.stems_await_model
+                || (separate::platform_model().is_some() && !separate::model::present() && modelfetch::state() != modelfetch::Fetch::Idle) {
                 match modelfetch::state() {
                     modelfetch::Fetch::Unsupported => S::NoMemory,
                     modelfetch::Fetch::Failed(_) => S::Waiting,
@@ -3335,12 +3351,14 @@ impl DeckApp {
         // A local file, or a track from a linked player's USB / SD (its
         // stems are read over NFS); a rekordbox laptop's collection has none.
         let link = self.link_stick();
-        if !self.path.is_file() && link.is_none() { return; }
+        // A track from memory (the browser's: no files) has no prepared stems
+        // to find, but a platform model can split it.
+        if !self.path.is_file() && link.is_none() && separate::platform_model().is_none() { return; }
         if split {
             // First use: fetch the stem model (iOS) in the background; the
             // split waits for it.
             modelfetch::ensure();
-            self.stems_await_model = cfg!(target_os = "ios") && !separate::model::present();
+            self.stems_await_model = modelfetch::downloads() && !separate::model::present();
         }
         let (tx, rx) = mpsc::channel();
         let (path, track, sr) = (self.path.clone(), Arc::clone(track), self.audio.sample_rate);
@@ -5654,6 +5672,9 @@ pub struct Platform {
     /// A music catalogue online, as a SOURCE row (`catalog`); the native
     /// apps have none.
     pub catalog:    Option<std::rc::Rc<dyn catalog::Catalog>>,
+    /// A stem model the platform runs itself (the browser's, on WebGPU);
+    /// the native apps use their built-in ones.
+    pub stem_model: Option<Arc<dyn separate::PlatformModel>>,
 }
 
 /// Where a deck's event sender is left for whoever drives it from outside.
@@ -5661,7 +5682,7 @@ pub type EventSlot = Arc<Mutex<Option<mpsc::Sender<Event>>>>;
 
 impl Platform {
     pub fn native() -> Platform {
-        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None, catalog: None }
+        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None, catalog: None, stem_model: None }
     }
 }
 
@@ -5862,6 +5883,12 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     if let Some(c) = platform.catalog {
         app.browser.set_catalog(std::rc::Rc::clone(&c));
         app.catalog = Some((c, catalog_tx));
+    }
+    if let Some(m) = platform.stem_model {
+        separate::set_platform_model(m);
+        // Its model is a download the user agrees to: STEMS starts off, and
+        // turning it on (the MENU says how big first) is what fetches it.
+        app.settings.stems = false;
     }
     app.tile = cfg.host.as_ref().and_then(|h| h.tile);
     app.dvs_device = cfg.host.is_none();
@@ -7008,6 +7035,61 @@ mod load_off_frame_tests {
         d.apply(rx.try_recv().expect("Two's download comes back"));
         assert_eq!(d.in_flight(), Some("Two.wav"), "LOADING carries on through the decode");
         assert!(d.loading.is_some());
+    }
+
+    /// A platform's own stem model (the browser's, downloaded): the MENU
+    /// says how big it is while STEMS is off; turning STEMS on fetches it
+    /// once, says so, and shows the download's progress; once it is in, it
+    /// is the model splits run with.
+    #[test]
+    fn a_platform_stem_model_downloads_when_stems_go_on() {
+        use crate::modelfetch::Fetch;
+        use crate::separate::{PlatformModel, Separator};
+        use crate::snapshot::StemsState;
+        struct Fake { state: Mutex<Fetch>, fetches: std::sync::atomic::AtomicU32 }
+        struct Echo;
+        impl Separator for Echo {
+            fn segment(&self) -> usize { 1000 }
+            fn run(&mut self, _mix: &[f32], out: &mut [f32]) -> Result<()> { out.fill(0.0); Ok(()) }
+        }
+        impl PlatformModel for Fake {
+            fn download_bytes(&self) -> u64 { 125_881_245 }
+            fn fetch(&self) {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                *self.state.lock().unwrap() = Fetch::Downloading { got: 0, total: 125_881_245 };
+            }
+            fn state(&self) -> Fetch { self.state.lock().unwrap().clone() }
+            fn separator(&self) -> Result<Box<dyn Separator>> { Ok(Box::new(Echo)) }
+        }
+        let fake = Arc::new(Fake { state: Mutex::new(Fetch::Idle), fetches: Default::default() });
+        crate::separate::TEST_PLATFORM.with(|t| *t.borrow_mut() = Some(fake.clone()));
+        struct Unset;
+        impl Drop for Unset { fn drop(&mut self) { crate::separate::TEST_PLATFORM.with(|t| *t.borrow_mut() = None); } }
+        let _unset = Unset;
+
+        let mut d = deck(2.0);
+        d.settings.stems = false;
+        assert_eq!(StemsState::Off.menu_value().as_deref(), Some("OFF   (ON downloads the 126 MB stem model)"), "the size, before it is turned on");
+        assert_eq!(fake.fetches.load(Ordering::SeqCst), 0, "nothing fetched while STEMS is off");
+
+        d.cycle_setting(settings::Setting::Stems);
+        assert!(d.settings.stems);
+        assert_eq!(fake.fetches.load(Ordering::SeqCst), 1, "turning STEMS on fetches the model");
+        assert_eq!(d.notice.as_ref().map(|(m, _)| m.as_str()), Some("DOWNLOADING THE STEM MODEL  ·  126 MB"));
+
+        d.stems_rx = None;   // the look for prepared stems found none (at once, in a browser)
+        *fake.state.lock().unwrap() = Fetch::Downloading { got: 62_940_623, total: 125_881_245 };
+        let state = d.stems_view().state;
+        assert_eq!(state, StemsState::Downloading(50), "its progress shows");
+        assert_eq!(state.menu_value().as_deref(), Some("ON · DOWNLOADING MODEL 50%"));
+        assert_eq!(state.fetch_note().as_deref(), Some("DOWNLOADING STEM MODEL  63 / 126 MB  ·  FIRST USE ONLY"));
+
+        *fake.state.lock().unwrap() = Fetch::Ready;
+        assert!(crate::separate::model::present(), "in: a split can run");
+        assert_ne!(d.stems_view().state, StemsState::Downloading(100));
+        assert_eq!(StemsState::Off.menu_value(), None, "downloaded: no warning");
+        let (seg, _) = crate::separate::model::with(|m| Ok(m.segment())).unwrap();
+        assert_eq!(seg, 1000, "splits run with the platform's model");
     }
 
     /// A track handed over as bytes (a browser has no files) loads like a

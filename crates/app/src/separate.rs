@@ -47,6 +47,42 @@ pub trait Separator {
     fn run(&mut self, mix: &[f32], out: &mut [f32]) -> Result<()>;
 }
 
+/// A stem model the platform provides itself, where none of the built-in
+/// backends can run: the browser, whose model runs in ONNX Runtime Web on
+/// WebGPU (`crates/web`). It is fetched on request, like the iOS model,
+/// and reports how far it has got through the same [`crate::modelfetch::Fetch`].
+pub trait PlatformModel: Send + Sync {
+    /// What the download comes to, bytes (the MENU's warning and the
+    /// progress line say it in MB).
+    fn download_bytes(&self) -> u64;
+    /// Fetch the model if it is not here yet; once only, cheap after.
+    fn fetch(&self);
+    /// Where the fetch stands; `Ready` once a split can start.
+    fn state(&self) -> crate::modelfetch::Fetch;
+    /// A separator to split with (the model is `Ready`). Called on the
+    /// split's own thread.
+    fn separator(&self) -> Result<Box<dyn Separator>>;
+}
+
+static PLATFORM: std::sync::OnceLock<std::sync::Arc<dyn PlatformModel>> = std::sync::OnceLock::new();
+
+/// The platform's stem model, once at startup (`Platform::stem_model`).
+pub fn set_platform_model(m: std::sync::Arc<dyn PlatformModel>) { let _ = PLATFORM.set(m); }
+
+/// The platform's own stem model, if it gave one.
+pub fn platform_model() -> Option<std::sync::Arc<dyn PlatformModel>> {
+    #[cfg(test)]
+    if let Some(m) = TEST_PLATFORM.with(|t| t.borrow().clone()) { return Some(m); }
+    PLATFORM.get().cloned()
+}
+
+// Tests: a platform model for the test's own thread (the real one is
+// process-wide, and would reach every other test running beside it).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PLATFORM: std::cell::RefCell<Option<std::sync::Arc<dyn PlatformModel>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Progress and cancel flags shared with the UI.
 #[derive(Default)]
 pub struct Job {
@@ -676,6 +712,7 @@ pub mod model {
     use anyhow::Result;
 
     pub fn present() -> bool {
+        if let Some(p) = super::platform_model() { return p.state() == crate::modelfetch::Fetch::Ready; }
         #[cfg(target_os = "ios")] { return super::coreml::present(); }
         #[cfg(all(not(target_os = "ios"), feature = "separate-native"))] { if super::native::present() { return true } }
         #[cfg(all(not(target_os = "ios"), feature = "separate-onnx"))] { return super::onnx::present(); }
@@ -686,6 +723,12 @@ pub mod model {
     /// loaded).
     #[allow(unused_variables)]
     pub fn with<R>(f: impl FnOnce(&mut dyn Separator) -> Result<R>) -> Result<(R, f64)> {
+        if let Some(p) = super::platform_model() {
+            let t = opendeck_types::time::Instant::now();
+            let mut sep = p.separator()?;
+            let load_s = t.elapsed().as_secs_f64();
+            return f(sep.as_mut()).map(|r| (r, load_s));
+        }
         #[cfg(target_os = "ios")] { return super::coreml::with(|m| f(m)); }
         #[cfg(all(not(target_os = "ios"), feature = "separate-native"))] { if super::native::present() { return super::native::with(|m| f(m)) } }
         #[cfg(all(not(target_os = "ios"), feature = "separate-onnx"))] { return super::onnx::with(|m| f(m)); }
