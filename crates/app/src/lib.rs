@@ -18,6 +18,7 @@ pub use audio_out::{AudioOut, Format, HostOutput, HostSlot, RenderSource, Runnin
 pub use spawn::{Spawn, Spawner};
 pub use separate::{PlatformModel, Separator, MODEL_SR};
 pub use modelfetch::Fetch;
+pub use settings::Store;
 mod browser;
 mod dbsession;
 mod framehost;
@@ -3887,6 +3888,9 @@ impl DeckApp {
         if cfg!(any(target_os = "ios", target_os = "android")) || self.phone || self.portrait || self.display.is_some() { return; }
         self.faceplate = self.settings.full_deck;
         log::info!("deck view → {}", if self.faceplate { "full deck" } else { "screen only" });
+        // Where the page sizes the window (a browser), only the drawing
+        // changes: a size asked for there pins the canvas off the window's.
+        if !os::SIZES_WINDOW { self.request_redraw(); return; }
         let (w, h) = self.initial_window_size();
         if let Some(Host::Winit { window, .. }) = &self.host {
             let (w, h) = fit_to_monitor(window.current_monitor(), w as f64, h as f64);
@@ -5675,6 +5679,9 @@ pub struct Platform {
     /// A stem model the platform runs itself (the browser's, on WebGPU);
     /// the native apps use their built-in ones.
     pub stem_model: Option<Arc<dyn separate::PlatformModel>>,
+    /// Where the settings are kept, on a platform with no files (a
+    /// browser's localStorage); None: `settings.json`.
+    pub store:      Option<Arc<dyn settings::Store>>,
 }
 
 /// Where a deck's event sender is left for whoever drives it from outside.
@@ -5682,7 +5689,7 @@ pub type EventSlot = Arc<Mutex<Option<mpsc::Sender<Event>>>>;
 
 impl Platform {
     pub fn native() -> Platform {
-        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None, catalog: None, stem_model: None }
+        Platform { audio_out: None, spawn: spawn::threads(), run_future: |f| pollster::block_on(f), window: |a| a, events: None, catalog: None, stem_model: None, store: None }
     }
 }
 
@@ -5714,6 +5721,8 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     // on an all-CDJ-3000 network. See docs/design/prodj-link-players.md.
     // MENU / UTILITY settings persist across launches; an explicit --player /
     // OPENDECK_PLAYER still wins over the persisted PLAYER No.
+    if let Some(s) = &platform.store { settings::set_store(Arc::clone(s)); }
+    let first_run = !settings::Settings::saved();
     let mut settings = settings::Settings::load(cfg.default_player);
     // Dev / screenshots: OPENDECK_SKIN picks the skin for this run without
     // changing the saved choice (a MENU change still saves everything).
@@ -5886,9 +5895,10 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     }
     if let Some(m) = platform.stem_model {
         separate::set_platform_model(m);
-        // Its model is a download the user agrees to: STEMS starts off, and
-        // turning it on (the MENU says how big first) is what fetches it.
-        app.settings.stems = false;
+        // Its model is a download the user agrees to: on a first run STEMS
+        // starts off, and turning it on (the MENU says how big first) is
+        // what fetches it. Once turned on it is saved, and stays on.
+        if first_run { app.settings.stems = false; }
     }
     app.tile = cfg.host.as_ref().and_then(|h| h.tile);
     app.dvs_device = cfg.host.is_none();

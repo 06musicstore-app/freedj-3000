@@ -50,17 +50,21 @@
     // The loaded build's set_controls (below picks the build).
     let set_controls = () => {};
 
-    // CONTROLS on or off: ?controls=0 / 1, else as last left, else on.
-    // The page keeps the state and sets the deck to it (never flips it),
-    // and follows the F key, which flips the deck itself.
+    // CONTROLS on or off: the deck's DECK VIEW setting, which the deck
+    // saves with its other settings (localStorage "opendeck-settings"), so
+    // it is the one record: ?controls=0 / 1 for this visit, else as saved,
+    // else on. The button and the F key change the deck (which saves); the
+    // label follows the saved value, so MENU's DECK VIEW row moves it too.
     const button = document.getElementById("controls");
-    const stored = (() => { try { return localStorage.getItem("controls"); } catch { return null; } })();
+    const saved = () => {
+      try { const v = JSON.parse(localStorage.getItem("opendeck-settings"))?.full_deck; return typeof v === "boolean" ? v : null; }
+      catch { return null; }
+    };
     const asked = new URLSearchParams(location.search).get("controls");
-    let on = (asked ?? stored ?? "1") !== "0";
+    let on = asked !== null ? asked !== "0" : (saved() ?? true);
     const show = () => {
       button.textContent = on ? "Hide controls" : "Show controls";
       button.setAttribute("aria-pressed", String(on));
-      try { localStorage.setItem("controls", on ? "1" : "0"); } catch {}
     };
     show();
     button.addEventListener("click", () => {
@@ -70,6 +74,7 @@
     window.addEventListener("keydown", (e) => {
       if (e.code === "KeyF" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== button) { on = !on; show(); }
     }, true);
+    setInterval(() => { const v = saved(); if (v !== null && v !== on) { on = v; show(); } }, 500);
 
     // The deck reads its starting state from here.
     window.opendeckControls = on;

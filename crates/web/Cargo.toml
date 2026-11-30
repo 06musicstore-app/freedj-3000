@@ -33,7 +33,7 @@ web-sys = { version = "0.3", features = [
     "Window", "Document", "Element", "HtmlElement", "EventTarget", "Event",
     "AudioContext", "BaseAudioContext", "AudioContextState", "AudioNode", "AudioDestinationNode",
     "ScriptProcessorNode", "AudioProcessingEvent", "AudioBuffer",
-    "Response", "Location",
+    "Response", "Location", "Storage",
     # The threaded build: jobs on workers, the sound in an AudioWorklet.
     "Worker", "WorkerOptions", "WorkerType", "AudioWorklet", "Worklet", "AudioWorkletNode",
     "AudioWorkletNodeOptions", "AudioContextOptions",

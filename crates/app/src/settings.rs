@@ -260,6 +260,33 @@ pub struct Settings {
 /// turns it on once.  MENU → STEMS turns it off again.
 const SEED: u8 = 4;
 
+/// Where the settings are kept on a platform with no files: its own
+/// key-value store (a browser's localStorage), given at startup
+/// (`Platform::store`). Everywhere else they are `settings.json`.
+pub trait Store: Send + Sync {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str);
+}
+
+static STORE: std::sync::OnceLock<std::sync::Arc<dyn Store>> = std::sync::OnceLock::new();
+/// The key the settings are kept under in a [`Store`].
+const STORE_KEY: &str = "opendeck-settings";
+
+/// The platform's store, once, before the settings are loaded.
+pub fn set_store(s: std::sync::Arc<dyn Store>) { let _ = STORE.set(s); }
+
+fn store() -> Option<std::sync::Arc<dyn Store>> {
+    #[cfg(test)]
+    if let Some(s) = TEST_STORE.with(|t| t.borrow().clone()) { return Some(s); }
+    STORE.get().cloned()
+}
+
+// Tests: a store for the test's own thread (the real one is process-wide).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_STORE: std::cell::RefCell<Option<std::sync::Arc<dyn Store>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self { auto_cue_level_db: -48.0, quantize: true, tempo_range: 0.16, player: 0, jog_vinyl: true, perf_log: false, skin: Skin::Cdj3000,
@@ -301,23 +328,40 @@ impl Settings {
     pub fn load(default_player: u8) -> Self {
         let path = Self::path();
         let fresh = || Self { player: 0, seed: SEED, ..Self::default() };
-        match std::fs::read(&path) {
+        let (read, from) = match store() {
+            Some(st) => (st.get(STORE_KEY).map(String::into_bytes).ok_or(()), "the browser's storage".to_string()),
+            None => (std::fs::read(&path).map_err(|_| ()), path.display().to_string()),
+        };
+        match read {
             Ok(b) => match serde_json::from_slice::<Settings>(&b) {
                 Ok(mut s) => {
-                    log::info!("settings: {:?} from {}", s, path.display());
+                    log::info!("settings: {:?} from {from}", s);
                     if s.seed < SEED {
                         s.migrate(default_player);
                         s.save();
                     }
                     s
                 }
-                Err(e) => { log::warn!("settings {}: {e} — using defaults", path.display()); fresh() }
+                Err(e) => { log::warn!("settings {from}: {e} — using defaults"); fresh() }
             },
             Err(_) => fresh(),
         }
     }
 
+    /// Settings were saved before (in the store or the file): not a first
+    /// run.
+    pub fn saved() -> bool {
+        match store() { Some(st) => st.get(STORE_KEY).is_some(), None => Self::path().is_file() }
+    }
+
     pub fn save(&self) {
+        if let Some(st) = store() {
+            match serde_json::to_string(self) {
+                Ok(j) => { st.set(STORE_KEY, &j); log::debug!("settings: saved"); }
+                Err(e) => log::warn!("settings: save failed: {e}"),
+            }
+            return;
+        }
         let path = Self::path();
         if let Some(dir) = path.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) { log::warn!("settings: cannot create {}: {e}", dir.display()); return; }
@@ -404,6 +448,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where there are no files (a browser), the settings go to the
+    /// platform's store and come back from it: a first run finds none.
+    #[test]
+    fn settings_keep_in_the_platform_store() {
+        #[derive(Default)]
+        struct Mem(std::sync::Mutex<std::collections::HashMap<String, String>>);
+        impl Store for Mem {
+            fn get(&self, k: &str) -> Option<String> { self.0.lock().unwrap().get(k).cloned() }
+            fn set(&self, k: &str, v: &str) { self.0.lock().unwrap().insert(k.into(), v.into()); }
+        }
+        let mem = std::sync::Arc::new(Mem::default());
+        TEST_STORE.with(|t| *t.borrow_mut() = Some(mem.clone()));
+        assert!(!Settings::saved(), "a first run");
+        let mut s = Settings::load(1);
+        assert!(s.stems && s.quantize);
+        s.stems = false;
+        s.full_deck = !s.full_deck;
+        s.save();
+        assert!(Settings::saved());
+        let back = Settings::load(1);
+        assert!(!back.stems, "STEMS as left");
+        assert_eq!(back.full_deck, s.full_deck, "DECK VIEW as left");
+        assert!(mem.get("opendeck-settings").is_some_and(|j| j.contains("\"stems\":false")));
+        TEST_STORE.with(|t| *t.borrow_mut() = None);
+    }
 
     /// OUTPUT GAIN: 0 dB by default, steps down to −30 dB and wraps, never
     /// a boost, saved.

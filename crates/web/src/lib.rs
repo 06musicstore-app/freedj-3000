@@ -62,6 +62,24 @@ pub fn set_controls(on: bool) {
     }
 }
 
+/// The settings, kept in the browser's localStorage (MENU's choices, STEMS,
+/// DECK VIEW survive a reload). Where it can't be had (a private window
+/// that refuses it), nothing is kept, as before.
+struct LocalStore;
+
+impl LocalStore {
+    fn storage() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
+}
+
+impl opendeck_app::Store for LocalStore {
+    fn get(&self, key: &str) -> Option<String> { Self::storage()?.get_item(key).ok()? }
+    fn set(&self, key: &str, value: &str) {
+        if let Some(s) = Self::storage() {
+            if let Err(e) = s.set_item(key, value) { log::warn!("settings: not saved: {e:?}"); }
+        }
+    }
+}
+
 /// Where background jobs run: Web Workers in the threaded build (two kept
 /// warm, more as jobs need them), the page's event loop in the plain one.
 #[cfg(target_feature = "atomics")]
@@ -117,6 +135,7 @@ pub fn start() {
         // Audius, as a SOURCE row (the native apps have no catalogue).
         catalog: Some(std::rc::Rc::new(audius::Audius)),
         stem_model: stem_model(),
+        store: Some(Arc::new(LocalStore)),
     };
     // The demo track, once the deck is up (run_on fills `events` first).
     wasm_bindgen_futures::spawn_local(load_demo(events));

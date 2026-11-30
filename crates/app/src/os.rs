@@ -38,9 +38,13 @@ pub fn log_file() -> Option<Box<dyn std::io::Write + Send>> { imp::log_file() }
 
 /// Whether the deck asks for a window size. Not on iOS: the size asked for
 /// is applied to the UIWindow, so 860x1090 drew the deck into a box that size
-/// in the corner of the iPad instead of filling it; the layout aspect-fits
-/// whatever it is given.
-pub const SIZES_WINDOW: bool = !cfg!(target_os = "ios");
+/// in the corner of the iPad instead of filling it. Not in a browser either:
+/// winit writes the size onto the canvas's style while the page sizes the
+/// canvas to the window, and the layout (from the size asked for) and the
+/// pointer (on the canvas as shown) then disagreed, so clicks landed off by
+/// a growing amount away from the top-left. The layout aspect-fits whatever
+/// it is given.
+pub const SIZES_WINDOW: bool = !cfg!(any(target_os = "ios", target_arch = "wasm32"));
 
 /// Settle a new window with the system. iOS claims a swipe from the top edge
 /// (Control Center) and the bottom (home); the phone's BROWSE knob is at the
