@@ -1781,17 +1781,38 @@ fn draw_list(ui: &Ui, pane: Rect, head: &str, rows: &[Row], selected: usize, emp
 /// draws no highlight (the category column has it), and a tapped row takes
 /// the highlight back into the list.
 fn draw_list_lit(ui: &Ui, pane: Rect, head: &str, rows: &[Row], selected: usize, lit: bool, empty: &str, u: f32, out: Option<&mut Vec<Event>>) {
+    draw_list_from(ui, pane, head, rows, selected, lit, list_first(pane, u, selected, rows.len()), empty, u, out)
+}
+
+/// Where a list's `k`th row on show is drawn, and so where it is clicked:
+/// the one place that says.  `None` past the last that fits the pane (at
+/// most [`ROWS`]).
+fn list_row(pane: Rect, u: f32, k: usize) -> Option<Rect> {
+    let y = pane.min.y + 60.0 * u + ROW_H * u * k as f32;
+    let r = Rect::from_min_size(Pos2::new(pane.min.x, y), Vec2::new(pane.width(), ROW_H * u));
+    (k < ROWS && r.max.y <= pane.max.y + 1.0).then_some(r)
+}
+
+/// How many rows fit a list's pane.
+fn list_shown(pane: Rect, u: f32) -> usize { (0..ROWS).take_while(|&k| list_row(pane, u, k).is_some()).count().max(1) }
+
+/// The first row on show with the highlight on `selected`: it is kept
+/// mid-list, short of the ends (usize::MAX = nothing highlighted, a preview
+/// pane).  By the rows that fit, so the last one can be reached.
+fn list_first(pane: Rect, u: f32, selected: usize, len: usize) -> usize {
+    if selected == usize::MAX { 0 } else { selected.saturating_sub(ROWS / 2).min(len.saturating_sub(list_shown(pane, u))) }
+}
+
+/// As [`draw_list_lit`], scrolled to have `first` on top.
+fn draw_list_from(ui: &Ui, pane: Rect, head: &str, rows: &[Row], selected: usize, lit: bool, first: usize, empty: &str, u: f32, out: Option<&mut Vec<Event>>) {
     let p = ui.painter();
     let hb = Rect::from_min_size(pane.min, Vec2::new(pane.width(), 60.0 * u));
     p.rect_filled(hb, 0.0, PANE_HEAD);
     label(ui, Pos2::new(hb.min.x + 11.0 * u, hb.center().y), Align2::LEFT_CENTER, head, 21.0, u, LABEL);
-    // usize::MAX = nothing highlighted (a preview pane).
-    let first = if selected == usize::MAX { 0 } else { selected.saturating_sub(ROWS / 2).min(rows.len().saturating_sub(ROWS)) };
+    let shown = list_shown(pane, u);
     let mut out = out;
-    for k in 0..ROWS {
-        let y = hb.max.y + ROW_H * u * k as f32;
-        let rr = Rect::from_min_size(Pos2::new(pane.min.x, y), Vec2::new(pane.width(), ROW_H * u));
-        if rr.max.y > pane.max.y + 1.0 { break; }
+    for k in 0..shown {
+        let Some(rr) = list_row(pane, u, k) else { break };
         let i = first + k;
         let sel = lit && i == selected && i < rows.len();
         p.rect_filled(rr, 0.0, if sel { KEY_LIT } else if k % 2 == 0 { ROW_GREY } else { BG });
@@ -1833,10 +1854,10 @@ fn draw_list_lit(ui: &Ui, pane: Rect, head: &str, rows: &[Row], selected: usize,
         label(ui, Pos2::new(pane.center().x, hb.max.y + 60.0 * u), Align2::CENTER_CENTER, empty, 22.0, u, DIM);
     }
     // Scroll position along the right edge.
-    if rows.len() > ROWS {
+    if rows.len() > shown {
         let track = Rect::from_min_max(Pos2::new(pane.max.x - 5.0 * u, hb.max.y), Pos2::new(pane.max.x, pane.max.y));
-        let h = track.height() * ROWS as f32 / rows.len() as f32;
-        let y0 = track.min.y + (track.height() - h) * first as f32 / (rows.len() - ROWS) as f32;
+        let h = track.height() * shown as f32 / rows.len() as f32;
+        let y0 = track.min.y + (track.height() - h) * first as f32 / (rows.len() - shown) as f32;
         p.rect_filled(Rect::from_min_size(Pos2::new(track.min.x, y0), Vec2::new(track.width(), h)), 0.0, DIM);
     }
 }
@@ -2716,11 +2737,23 @@ fn draw_utility(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, settings: &Settings,
     draw_list_header(ui, snap, lay, "UTILITY", false, cached_tile(), u, out);
     let pane = Rect::from_min_max(Pos2::new(sc.min.x + 92.0 * u, sc.min.y + 92.0 * u), Pos2::new(sc.max.x, sc.min.y + 628.0 * u));
     ui.painter().rect_filled(Rect::from_min_max(Pos2::new(sc.min.x, pane.min.y), Pos2::new(pane.min.x, pane.max.y)), 0.0, COLUMN);
-    draw_list(ui, pane, "SETTINGS", &rows, cursor, "", u, None);
+    // The knob keeps the highlight mid-list.  A tap highlights a row too,
+    // but the list stays put until the knob next moves: scrolling it would
+    // put another setting under the pointer, for a second tap to change.
+    let held = Id::new("cdj-util-held");   // (the row tapped, the list's first row then)
+    let shown = list_shown(pane, u);
+    let first = match ui.data(|d| d.get_temp::<(usize, usize)>(held)) {
+        Some((row, first)) if row == cursor && (first..first + shown).contains(&cursor) => first,
+        _ => list_first(pane, u, cursor, rows.len()),
+    };
+    draw_list_from(ui, pane, "SETTINGS", &rows, cursor, true, first, "", u, None);
     // A tap on a row steps that setting, as on the XDJ's MENU.
-    for (i, _) in MENU.iter().enumerate() {
-        let rr = Rect::from_min_size(Pos2::new(pane.min.x, pane.min.y + 60.0 * u + ROW_H * u * i as f32), Vec2::new(pane.width(), ROW_H * u));
-        if tap(ui, rr, &format!("cdj-util-{i}")).0 { out.push(Event::Ui(UiEvent::MenuTap(i))); }
+    for (k, i) in (first..rows.len()).take(shown).enumerate() {
+        let Some(rr) = list_row(pane, u, k) else { break };
+        if tap(ui, rr, &format!("cdj-util-{i}")).0 {
+            ui.data_mut(|d| d.insert_temp(held, (i, first)));
+            out.push(Event::Ui(UiEvent::MenuTap(i)));
+        }
     }
     draw_status_strip(ui, snap, lay, u, out);
 }
@@ -2983,6 +3016,106 @@ mod key_shift_panel_tests {
         let mut s2 = DeckSnapshot::test(&camelot);
         s2.key_shift = 1;
         assert_eq!(s2.shown_key().as_deref(), Some("11A"), "Camelot stays Camelot: Fm (4A) + 1 = F#m (11A)");
+    }
+}
+
+#[cfg(test)]
+mod utility_tests {
+    use super::*;
+    use egui::{Event as E, PointerButton, RawInput};
+
+    /// One frame of MENU with `cursor` highlighted: its events, and each
+    /// setting on show with the point its name is drawn at (so the tests
+    /// click what is seen, whatever lays it out).
+    fn frame(ctx: &egui::Context, lay: &Layout, cursor: usize, events: Vec<E>) -> (Vec<Event>, Vec<(usize, Pos2)>) {
+        let tags = opendeck_decode::TrackTags::default();
+        let snap = DeckSnapshot::test(&tags);
+        let settings = Settings::default();
+        let u = lay.screen.height() / ASPECT.y;
+        let mut out = Vec::new();
+        let full = ctx.run(RawInput { events, screen_rect: Some(lay.screen), ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                draw_utility(ui, &snap, lay, &settings, cursor, u, &mut out);
+            });
+        });
+        let list = Rect::from_min_max(lay.screen.min + Vec2::new(92.0, 152.0) * u, lay.screen.min + Vec2::new(500.0, 628.0) * u);
+        let shown = full.shapes.iter().filter_map(|c| match &c.shape {
+            Shape::Text(t) => {
+                let at = t.visual_bounding_rect().center();
+                let i = MENU.iter().position(|(_, name)| *name == t.galley.text())?;
+                list.contains(at).then_some((i, at))
+            }
+            _ => None,
+        }).collect();
+        (out, shown)
+    }
+
+    /// Click `at`: the setting tapped, if any.
+    fn click(ctx: &egui::Context, lay: &Layout, cursor: usize, at: Pos2) -> Option<usize> {
+        let btn = |pressed| E::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut out = Vec::new();
+        for ev in [vec![E::PointerMoved(at)], vec![btn(true)], vec![btn(false)], vec![]] {
+            out.extend(frame(ctx, lay, cursor, ev).0);
+        }
+        let taps: Vec<usize> = out.iter().filter_map(|e| match e { Event::Ui(UiEvent::MenuTap(i)) => Some(*i), _ => None }).collect();
+        assert!(taps.len() <= 1, "one click, one setting: {taps:?}");
+        taps.first().copied()
+    }
+
+    fn lays() -> [Layout; 2] {
+        // The screen filling a window, and small, as on the whole deck.
+        [Vec2::new(1280.0, 720.0), Vec2::new(320.0, 180.0)].map(|s| layout(Rect::from_min_size(Pos2::ZERO, s), true))
+    }
+
+    /// A click on a row steps the setting drawn there, however far the
+    /// list has scrolled (the hit areas once stayed where an unscrolled
+    /// list's were), and below the list nothing hidden is hit.
+    #[test]
+    fn a_click_hits_the_row_it_is_on_at_every_scroll() {
+        for lay in lays() {
+            let u = lay.screen.height() / ASPECT.y;
+            for cursor in 0..MENU.len() {
+                let shown = frame(&egui::Context::default(), &lay, cursor, vec![]).1;
+                assert!(shown.len() >= 5, "cursor {cursor}: rows found where they are drawn ({shown:?})");
+                for (i, at) in shown {
+                    assert_eq!(click(&egui::Context::default(), &lay, cursor, at), Some(i), "cursor {cursor}: a click on {}", MENU[i].1);
+                }
+                for y in [640.0, 660.0, 690.0] {
+                    let at = lay.screen.min + Vec2::new(600.0, y) * u;
+                    assert_eq!(click(&egui::Context::default(), &lay, cursor, at), None, "cursor {cursor}: below the list");
+                }
+            }
+        }
+    }
+
+    /// The highlighted row is always on show, the last (ABOUT) too.
+    #[test]
+    fn every_setting_can_be_scrolled_to() {
+        for lay in lays() {
+            for cursor in 0..MENU.len() {
+                let shown = frame(&egui::Context::default(), &lay, cursor, vec![]).1;
+                assert!(shown.iter().any(|(i, _)| *i == cursor), "{} highlighted but not drawn", MENU[cursor].1);
+            }
+        }
+    }
+
+    /// Clicking a row highlights it without moving the list, so clicking
+    /// again in the same place steps the same setting; the knob still
+    /// centres the highlight.
+    #[test]
+    fn clicking_a_row_again_steps_the_same_setting() {
+        for lay in lays() {
+            for (i, at) in frame(&egui::Context::default(), &lay, 8, vec![]).1 {
+                let ctx = egui::Context::default();
+                assert_eq!(click(&ctx, &lay, 8, at), Some(i));
+                for n in 2..=3 {
+                    assert_eq!(click(&ctx, &lay, i, at), Some(i), "click {n} on {}", MENU[i].1);
+                }
+                // The knob moves on: as a list never clicked.
+                let turned = (i + 1) % MENU.len();
+                assert_eq!(frame(&ctx, &lay, turned, vec![]).1, frame(&egui::Context::default(), &lay, turned, vec![]).1, "knob to {}", MENU[turned].1);
+            }
+        }
     }
 }
 
