@@ -1086,6 +1086,9 @@ pub fn draw(
                     draw_keys(ui, lay, h, active, out);
                 }
             }
+            if matches!(view, ScreenView::Browse(_) | ScreenView::Source(..) | ScreenView::TagList | ScreenView::Menu(_, _, false)) {
+                wheel_browse(ui, lay.screen, out);
+            }
             match view {
                 ScreenView::Perform => {}   // drawn above
                 // BROWSE: the middle band (title + phase + enlarged waveform)
@@ -2041,6 +2044,27 @@ struct WaveGrab { grabbed: bool, dx: f32, dy: f32 }
 fn draw_wave_area(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, h: f32, out: &mut Vec<Event>) {
     wave_touch(ui, snap, lay.wave, out);
     zoom_pill(ui, snap, lay, h, out);
+}
+
+/// Points of scrolling per row: a mouse wheel's notch moves about a row,
+/// and a trackpad's stream of small scrolls adds up to rows.
+const WHEEL_ROW_PT: f32 = 40.0;
+
+/// The mouse wheel or trackpad over a list screen (`rect`: SOURCE, BROWSE,
+/// TAG LIST, MENU) turns the browse knob: a row a step, down when scrolling
+/// down. What is left of a step carries over to the next frame.
+pub(crate) fn wheel_browse(ui: &Ui, rect: Rect, out: &mut Vec<Event>) {
+    let key = Id::new("wheel-browse");
+    let mut acc: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+    if !ui.rect_contains_pointer(rect) { acc = 0.0; } else {
+        acc -= ui.input(|i| i.raw_scroll_delta.y);   // scrolling down is negative
+        let steps = (acc / WHEEL_ROW_PT).trunc();
+        if steps != 0.0 {
+            acc -= steps * WHEEL_ROW_PT;
+            out.push(Event::Deck(ControlEvent::BrowseEncoderDelta { delta: (steps as i32).clamp(-20, 20) }));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(key, acc));
 }
 
 /// Touch on the enlarged waveform at `rect` (any skin): the wheel zooms, and a

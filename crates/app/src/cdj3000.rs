@@ -346,6 +346,10 @@ pub fn draw(ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, view: &Scree
             p.rect_filled(part, 0.0, BG);
         }
         let u = lay.screen.height() / ASPECT.y; // points per unit pixel
+        // The wheel or trackpad over a list screen turns the browse knob.
+        if matches!(view, ScreenView::Browse(_) | ScreenView::Source(..) | ScreenView::TagList | ScreenView::Menu(_, _, false)) {
+            crate::screen::wheel_browse(ui, lay.screen, out);
+        }
         match view {
             ScreenView::Browse(b) => return draw_browse(ui, snap, lay, b, tag_list, u, out),
             ScreenView::Source(b, cursor, loaded) => return draw_source(ui, snap, lay, b, *cursor, *loaded, u, out),
