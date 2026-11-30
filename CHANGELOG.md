@@ -4,7 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.40] — 2026-11-29
+
 ### Added
+- Stems in the browser: where the page is cross-origin isolated, a
+  threaded build splits a track on the GPU while it plays (Meta's
+  HTDemucs on WebGPU, a 126 MB download fetched once on request and
+  kept), as the desktop splits from the playhead. The same build loads
+  tracks on Web Workers and plays from an AudioWorklet, so the page's
+  own thread no longer decodes or plays.
+- Browser: a TURN ON SOUND button whenever the page is still silent
+  (browsers keep a page quiet until it is clicked), and MENU's settings,
+  STEMS and DECK VIEW are now kept across a reload.
+- The mouse wheel or a trackpad scrolls SOURCE, BROWSE, TAG LIST and
+  MENU, a row a step, in both skins.
+- LOADING shows from the press of LOAD on an online track, through its
+  download, on both skins (the CDJ-3000 player header too); a failed
+  download says COULD NOT LOAD THE TRACK instead of failing silently.
 - The browser version has a HIDE CONTROLS / SHOW CONTROLS button in the
   top corner: the whole deck (jog, keys, tempo fader) or the screen alone.
   The browser remembers the choice, `?controls=0` or `1` in the URL sets it,
@@ -27,6 +43,17 @@ All notable changes to this project will be documented in this file.
   another). The standalone app still opens the interface itself.
 
 ### Fixed
+- CDJ-3000 MENU: a tap or click changed a different setting once the list
+  had scrolled, and the last row of a long list (ABOUT) could never be
+  seen. Rows are hit where they are drawn, and the list stays put after a
+  click.
+- Browser: clicks landed further off the further they were from the top
+  left (MENU rows were hit a row or two away).
+- Browser: the overview's split map lit each split stretch in three
+  places on tracks over about 1:30 (a 32-bit overflow); playback was not
+  affected.
+- Stems: after a jump, a fast model now plays about 1.4 s of the original
+  before the stems are in, not 2.4 s. Slower models keep their margin.
 - A pitch move on a playing deck (and a playing jog nudge) is heard
   about 45 ms sooner where the output asks for small buffers: the deck
   now runs only as far ahead of the output as its largest buffer needs,
