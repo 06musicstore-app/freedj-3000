@@ -61,6 +61,7 @@ Formats, bit depths, sample rates, tags and key-lock accuracy in detail:
 | PLAY / CUE with hold-to-preview and back-cue, AUTO CUE (with level setting) | ✅ | All |
 | Hot cues (A–D on the XDJ screen, A–H on the CDJ-3000 faceplate), memory cues; rekordbox's hot cue colours on pads and waveforms | ✅ | All |
 | Loops: manual IN / OUT (IN sets the cue point too, as IN/CUE), RELOOP / EXIT, beat loops 1/2–16, BEAT JUMP | ✅ | All |
+| Direction lever: REV, SLIP REV (on the grid with QUANTIZE); BEAT JUMP and QUANTIZE values; WAVEFORM CURRENT POSITION (CENTER / LEFT) | ✅ | All |
 | QUANTIZE for cues and loops | ✅ | All |
 | SLIP mode: loops, held hot cues, VINYL scratches (the track runs on underneath and returns) | ✅ | All |
 | Jog wheel: VINYL (scratch) and CDJ (nudge) modes; the platter turns under the finger, one turn = one record turn | ✅ | All |
@@ -87,7 +88,7 @@ Formats, bit depths, sample rates, tags and key-lock accuracy in detail:
 | iPhone / Android phone: two landscape pages (SCREEN, CONTROLS) | ✅ | iOS, And |
 | MENU → ABOUT (the last row, the version as its value): a screen with the version, the support address and every address the deck has on the network; BACK returns to the list | ✅ | All |
 | Keyboard control | ✅ | D |
-| USB MIDI controllers mapped in `controllers.toml` with LED feedback (DJ2Go preset) | ✅ | D, Pi (not yet iOS / Android) |
+| USB MIDI controllers mapped in `controllers.toml` with LED feedback (DJ2Go preset); `opendeck --midi-learn` maps a controller by pressing its controls (buttons, encoders, 14-bit and Pitch Bend faders) | ✅ | D, Pi (not yet iOS / Android) |
 | PCF8574 I2C button boards | 🧪 built and unit-tested, no board yet | Pi |
 | A CDJ-3000 as OpenDeck's control surface and screen (HID over LINK, Control Mode) | 🧪 emulator only | D |
 | The CDJ-3000's own panel over its sub-CPU SPI device (`OPENDECK_SUBUCOM`): keys, jog, fader, rotary, LCD touch, LEDs | 🧪 unit-tested, not yet run in the emulator | Linux |

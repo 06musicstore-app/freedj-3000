@@ -613,9 +613,20 @@ pub fn run(file: Option<&Path>, deck: Option<Deck>) -> Result<()> {
     });
 
     println!("\nFor each function, use the control on the controller.  Enter skips it, q saves and stops.\n");
-    let mut sess = Session { rx, continuous: Vec::new(), bends: Vec::new(), used: Vec::new(), down: Vec::new() };
+    let learned = learn_steps(&mut Session::new(rx), &steps(), deck)?;
+    save(&path, &existing_text, &name, &matcher, &learned, old.as_ref(), deck)
+}
+
+impl Session {
+    fn new(rx: Receiver<In>) -> Self {
+        Session { rx, continuous: Vec::new(), bends: Vec::new(), used: Vec::new(), down: Vec::new() }
+    }
+}
+
+/// Walk `all` in turn, each answered from the session's MIDI and keyboard
+/// input, until the last or a `q`.
+fn learn_steps(sess: &mut Session, all: &[Step], deck: Option<Deck>) -> Result<Vec<(Step, Learned)>> {
     let mut learned: Vec<(Step, Learned)> = Vec::new();
-    let all = steps();
     let mut jog_ccs: Vec<(u8, u8)> = Vec::new();
     'steps: for (i, s) in all.iter().enumerate() {
         let how = if !s.how.is_empty() { s.how } else { match s.kind { Kind::Button => "press it", Kind::Encoder => "turn it", Kind::Fader => "move it" } };
@@ -644,21 +655,28 @@ pub fn run(file: Option<&Path>, deck: Option<Deck>) -> Result<()> {
             Got::Quit => { println!("  stopping here"); break 'steps; }
         }
     }
+    Ok(learned)
+}
 
+/// Write what was learned as `name`'s surface into `path` (whose text was
+/// `existing_text`), keeping the old file as `.toml.bak`; the new text must
+/// parse first.  Nothing learned and no surface of that name: no change.
+fn save(path: &Path, existing_text: &str, name: &str, matcher: &str, learned: &[(Step, Learned)],
+        old: Option<&Surface>, deck: Option<Deck>) -> Result<()> {
     if learned.is_empty() && old.is_none() {
         println!("\nNothing learned; {} is unchanged.", path.display());
         return Ok(());
     }
-    let block = render_surface(&name, &matcher, &learned, old.as_ref());
-    let text = splice(&existing_text, &name, &block);
+    let block = render_surface(name, matcher, learned, old);
+    let text = splice(existing_text, name, &block);
     SurfaceFile::parse(&text).map_err(|e| anyhow::anyhow!("the new file does not check out ({e}); nothing was written. This is a bug — the text was:\n{text}"))?;
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).ok(); }
     if !existing_text.is_empty() {
         let bak = path.with_extension("toml.bak");
-        std::fs::write(&bak, &existing_text).with_context(|| format!("cannot back up to {}", bak.display()))?;
+        std::fs::write(&bak, existing_text).with_context(|| format!("cannot back up to {}", bak.display()))?;
         println!("\nThe old file is in {}.", bak.display());
     }
-    std::fs::write(&path, &text).with_context(|| format!("cannot write {}", path.display()))?;
+    std::fs::write(path, &text).with_context(|| format!("cannot write {}", path.display()))?;
     println!("Saved {} control(s) for \"{name}\" (port {:?}) to {}.", learned.len(), matcher, path.display());
     println!("OpenDeck picks it up at its next start{}.", deck.map_or(String::new(), |d| format!(" as deck {d:?}")));
     Ok(())
@@ -854,5 +872,135 @@ mod tests {
             let k = match s.kind { Kind::Button => K::Button, Kind::Encoder => K::Encoder, Kind::Fader => K::Fader };
             assert!(a.allowed_on(k), "{}", s.title);
         }
+    }
+
+    // ── The session, driven as a person at a controller would ────────────────
+    //
+    // A thread plays a script into the session's input: MIDI messages and
+    // typed lines, each after a pause.  The session's own waits are real
+    // (it lets a control settle for 150–400 ms between steps, waits up to
+    // 3 s for a release, and 1.5 s for a fader to rest), so the pauses
+    // leave each wait room to end before the next control is used.
+
+    /// Between one step's last message and the next step's first.
+    const GAP: u64 = 1000;
+
+    fn on(note: u8) -> In { In::Midi(Msg::NoteOn { ch: 0, note }) }
+    fn off(note: u8) -> In { In::Midi(Msg::NoteOff { ch: 0, note }) }
+    fn cc(cc: u8, value: u8) -> In { In::Midi(Msg::Cc { ch: 0, cc, value }) }
+    fn bend(value: i32) -> In { In::Midi(Msg::Bend { ch: 0, value }) }
+    fn line(l: &str) -> In { In::Line(format!("{l}\n")) }
+
+    /// Run `all` against a script of (pause in ms, input).
+    fn session(all: &[Step], script: Vec<(u64, In)>) -> Vec<(Step, Learned)> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (ms, i) in script {
+                std::thread::sleep(Duration::from_millis(ms));
+                if tx.send(i).is_err() { return; }
+            }
+            // Keep the input open until the session is done with it.
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        learn_steps(&mut Session::new(rx), all, None).expect("session")
+    }
+
+    fn step_of(action: ActionName) -> Step { *steps().iter().find(|s| s.action == action).unwrap() }
+    fn as_button_of(l: &Learned) -> &Button { match l { Learned::Button(b) => b, _ => panic!("not a button") } }
+
+    /// Buttons: a press is learned with its channel; the same control for a
+    /// second function is refused and the next one taken; Enter skips a
+    /// function, q stops and keeps what was learned.
+    #[test]
+    fn a_session_learns_buttons_refuses_a_repeat_skips_and_stops() {
+        use ActionName as A;
+        let all = [step_of(A::PlayPause), step_of(A::Cue), step_of(A::Sync), step_of(A::Master), step_of(A::Slip)];
+        let got = session(&all, vec![
+            (300, on(0x0B)), (30, off(0x0B)),                 // PLAY
+            (GAP, on(0x0B)), (30, off(0x0B)),                 // CUE: PLAY's button again, refused
+            (GAP, on(0x0C)), (30, off(0x0C)),                 //      then another
+            (GAP, line("")),                                  // BEAT SYNC: skipped
+            (GAP, line("q")),                                 // MASTER: stop
+            (GAP, on(0x0D)),                                  // never asked for
+        ]);
+        let got: Vec<(A, Option<u8>)> = got.iter().map(|(s, l)| (s.action, as_button_of(l).note)).collect();
+        assert_eq!(got, [(A::PlayPause, Some(0x0B)), (A::Cue, Some(0x0C))]);
+    }
+
+    /// The direction lever: SLIP REV held and let go is a button; REV left
+    /// down is a note whose release is not taken for anything else, until
+    /// FWD, which is learned as that note's release.
+    #[test]
+    fn a_session_learns_the_direction_lever() {
+        use ActionName as A;
+        let all = [step_of(A::SlipReverse), step_of(A::Reverse), step_of(A::Forward)];
+        let got = session(&all, vec![
+            (300, on(1)), (200, off(1)),                      // SLIP REV, held a moment
+            (GAP, on(2)),                                     // REV, left there
+            (3000 + GAP, off(2)),                             // FWD: back from REV
+        ]);
+        let got: Vec<(A, Option<u8>, Option<u8>)> =
+            got.iter().map(|(s, l)| { let b = as_button_of(l); (s.action, b.note, b.note_off) }).collect();
+        assert_eq!(got, [(A::SlipReverse, Some(1), None), (A::Reverse, Some(2), None), (A::Forward, None, Some(2))]);
+    }
+
+    /// The jog and faders: an encoder's mode and direction from a turn each
+    /// way; a ring sending the platter's CC is one binding, not two; a Pitch
+    /// Bend fader's range, + end first; a CC fader resting at 127 at its +
+    /// end is inverted, with the CC 32 above moving with it as its LSB.
+    #[test]
+    fn a_session_learns_the_jog_and_the_faders() {
+        let st = steps();
+        let platter = *st.iter().find(|s| s.title.starts_with("PLATTER (")).unwrap();
+        let ring = *st.iter().find(|s| s.title.starts_with("JOG RING")).unwrap();
+        let tempo = step_of(ActionName::Tempo);
+        let all = [platter, ring, tempo, tempo];
+        let mut script = vec![(300, cc(0x21, 1)), (20, cc(0x21, 2)), (20, cc(0x21, 1)),            // clockwise
+                              (1200, cc(0x21, 127)), (20, cc(0x21, 126)), (20, cc(0x21, 127)),     // and back
+                              (1500, cc(0x21, 1)), (20, cc(0x21, 1))];                             // the ring: the same CC
+        // The Pitch Bend fader: end to end, left at its + end (-492).
+        script.push((2500, bend(0)));
+        for v in [200, 488, 300, 0, -300, -492] { script.push((30, bend(v))); }
+        // The CC fader: MSB 0x00 and LSB 0x20, left at 127 (its + end).
+        script.push((2500, cc(0x00, 64)));
+        for v in [0, 40, 100, 127] { script.push((30, cc(0x20, 5))); script.push((0, cc(0x00, v))); }
+        let got = session(&all, script);
+
+        assert_eq!(got.len(), 3, "the ring was not learned a second time");
+        let Learned::Encoder(e) = &got[0].1 else { panic!("the platter is an encoder") };
+        assert_eq!((e.cc, e.cc_mode, e.reverse), (Some(0x21), EncoderMode::TwosComplement, false));
+        let Learned::Fader(f) = &got[1].1 else { panic!("a fader") };
+        assert!(f.pitch_bend);
+        assert_eq!(f.bend_range, Some([-492, 488]), "+ end first");
+        let Learned::Fader(f) = &got[2].1 else { panic!("a fader") };
+        assert_eq!((f.cc, f.cc_lsb, f.invert, f.pitch_bend), (Some(0x00), Some(0x20), true, false));
+    }
+
+    /// Saving: the learned surface goes into the file beside the others, the
+    /// old file is kept as .toml.bak, and learning nothing new changes nothing.
+    #[test]
+    fn saving_keeps_the_other_surfaces_and_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controllers.toml");
+        let old = "[[surface]]\nname = \"board\"\n[surface.i2c]\naddress = 0x20\n";
+        std::fs::write(&path, old).unwrap();
+        let play = step_of(ActionName::PlayPause);
+        let learned = vec![(play, Learned::Button(button(&play, Source::Note(0x0B, 0), Some(Deck::B))))];
+
+        save(&path, old, "ddj", "DDJ-400", &learned, None, Some(Deck::B)).unwrap();
+        let f = SurfaceFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(f.surface.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["board", "ddj"]);
+        let ddj = &f.surface[1];
+        assert_eq!(ddj.midi.as_ref().unwrap().port, "DDJ-400");
+        assert_eq!((ddj.button[0].action, ddj.button[0].note, ddj.button[0].deck), (ActionName::PlayPause, Some(0x0B), Some(Deck::B)));
+        assert_eq!(std::fs::read_to_string(path.with_extension("toml.bak")).unwrap(), old);
+
+        // And the file it wrote then drives the deck: the learned note is PLAY.
+        let mut m = super::super::map::Mapper::new(ddj, Deck::B);
+        assert!(m.note_on(0, 0x0B, 127).iter().any(|e| matches!(e, crate::input::Event::Deck(crate::input::ControlEvent::PlayPause))));
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        save(&path, &before, "fresh", "Fresh", &[], None, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "nothing learned: unchanged");
     }
 }

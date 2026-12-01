@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- MIDI learn: `opendeck --midi-learn` maps a MIDI controller into
+  `controllers.toml` by pressing its controls, with no file to write by
+  hand. It lists the MIDI inputs, then asks for each function in turn
+  (PLAY, CUE, the direction lever, platter and jog ring, platter touch,
+  the tempo fader, hot cues, loops, beat jump, memory, browse, LOAD,
+  SHIFT, …); Enter skips one, q saves. It works out what each control
+  sends: buttons as notes, note-offs or CCs; an encoder's mode and
+  direction from a turn each way; a tempo fader's direction, a 14-bit CC
+  pair or Pitch Bend and its range. It refuses a control already used,
+  keeps the rest of the file (and what a relearn skips, and the LEDs),
+  checks the result before writing, and keeps the old file as
+  `controllers.toml.bak`. `--controllers PATH` and `--deck A|B` as for
+  the deck. See `docs/hardware/control-surfaces.md`. Marius Dege
+  (@degeable), PR #98.
+- Controller actions `slip_reverse`, `reverse`, `forward` (the lever back
+  at FWD), `beat_jump_back` / `beat_jump_forward` and `quantize`, and
+  Pitch Bend tempo faders (`pitch_bend = true`, `bend_range`). Marius Dege
+  (@degeable), PR #98.
+
+### Changed
+- In VINYL, a jog turned without a hand on the platter (a controller's
+  outer ring, or the `,` / `.` keys) nudges while playing, as on a CDJ;
+  touched, it scratches as before. The on-screen jog counts as touched
+  while it is dragged. Marius Dege (@degeable), PR #98.
+- A controller encoder's `scale` below 1 adds its ticks up (0.2 = one step
+  per five ticks), where each tick used to round up to a whole step, so a
+  jog that nudges too hard can be made gentler. Marius Dege (@degeable),
+  PR #98.
+
+### Fixed
+- A controller's beat-loop button set the loop and ended it in the same
+  tap: its release sent the loop again. The release now sends nothing.
+  Marius Dege (@degeable), PR #98.
+
 ## [0.3.41] — 2026-11-30
 
 ### Fixed
@@ -22,6 +57,18 @@ All notable changes to this project will be documented in this file.
 ## [0.3.40] — 2026-11-29
 
 ### Added
+- The direction lever, as on a CDJ-3000: REV latches reverse play, and
+  SLIP REV reverses while held and, let go, carries on where forward play
+  would have been. With QUANTIZE on, SLIP REV turns on the grid. On the
+  faceplate as two keys under BEAT JUMP, on the XDJ panel's REV key, and
+  on the keyboard (R, Shift+R held). Marius Dege (@degeable), PR #96.
+- BEAT JUMP jumps by a settable value (1/2 to 64 beats; CALL/DELETE +
+  BEAT JUMP ◀ / ▶ steps it), and QUANTIZE snaps to its own value (1/8 to
+  1 beat). Both are MENU rows, kept, and shown in the screen's readouts.
+  Marius Dege (@degeable), PR #95.
+- MENU → WAVEFORM CURRENT POSITION: the playhead in the middle of the
+  enlarged waveform, or towards its left to show more of what is coming,
+  as on the CDJ-3000. Marius Dege (@degeable), PR #94.
 - Stems in the browser: where the page is cross-origin isolated, a
   threaded build splits a track on the GPU while it plays (Meta's
   HTDemucs on WebGPU, a 126 MB download fetched once on request and
@@ -58,6 +105,11 @@ All notable changes to this project will be documented in this file.
   another). The standalone app still opens the interface itself.
 
 ### Fixed
+- A beat jump while playing stuttered: it landed about 23 ms off the beat,
+  a different amount each time, then cut to silence for a moment. The
+  jump is now resolved on the audio side at the exact frame where it is
+  heard (within 0.3 ms) and joined with a 4 ms crossfade. Marius Dege
+  (@degeable), PR #93.
 - CDJ-3000 MENU: a tap or click changed a different setting once the list
   had scrolled, and the last row of a long list (ABOUT) could never be
   seen. Rows are hit where they are drawn, and the list stays put after a

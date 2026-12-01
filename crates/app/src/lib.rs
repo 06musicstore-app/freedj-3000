@@ -7399,6 +7399,28 @@ mod deck_tests {
         near(d.at(), at, "FWD again: a second on");
     }
 
+    /// The lever back at FWD (a controller's `forward`) plays forward from
+    /// REV, and leaves a deck already playing forward as it is (a toggle
+    /// there would send it backwards).
+    #[test]
+    fn the_lever_back_at_fwd_plays_forward() {
+        let mut d = deck(30.0);
+        d.send(C::Play);
+        d.run(3.0);
+        let at = d.at();
+        d.send(C::Forward);
+        d.run(1.0);
+        near(d.at(), at + 1.0, "already forward: FWD changes nothing");
+        assert!(!d.snapshot_reverse());
+        d.send(C::ReverseToggle);
+        d.run(1.0);
+        near(d.at(), at, "REV: a second back");
+        d.send(C::Forward);
+        d.run(1.0);
+        near(d.at(), at + 1.0, "FWD: a second on");
+        assert!(!d.snapshot_reverse(), "the lever's lamp is out");
+    }
+
     /// SLIP REV, with SLIP off: reverse while held, and on release the deck
     /// is where it would have been had it played on (the manual, p.70, p.91).
     #[test]

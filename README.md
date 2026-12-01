@@ -735,6 +735,21 @@ most useful near-term work:
 updates [CHANGELOG.md](CHANGELOG.md), [docs/FEATURES.md](docs/FEATURES.md) and
 any sentence in this README it makes false.
 
+### Contributors
+
+Thank you to everyone who has sent work in. The changelog names the
+contributor on each change.
+
+- **Marius Dege** ([@degeable](https://github.com/degeable)): MIDI learn
+  (`opendeck --midi-learn`) and the controller actions it needed; the
+  direction lever (REV, SLIP REV); BEAT JUMP and QUANTIZE values; WAVEFORM
+  CURRENT POSITION; beat jumps resolved on the audio side
+  (#93–#96, #98).
+- **David** ([@mortalinstrument](https://github.com/mortalinstrument)):
+  browsing a CDJ-3000 over LINK, loading from a linked player while it
+  downloads, the iOS audio session, and CDJ-3000 screen work (#50, #51,
+  #53, #54).
+
 ---
 
 ## License
