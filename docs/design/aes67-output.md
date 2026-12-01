@@ -96,6 +96,8 @@ or PipeWire's `module-rtp-sap` + `module-rtp-source`, which find it by name.
 
 ## Open
 
+- Overlink ([overlink.md](overlink.md)): this stream plus a timeline, so
+  Overdeck mirrors a deck sample-accurately.
 - A real AES67 receiver with a real grandmaster: a Dante device in AES67
   mode, or `ptp4l` as grandmaster plus PipeWire. Check the receiver locks to
   the timestamps at its default link offset.
