@@ -17,6 +17,8 @@ pub enum Key {
     Note(u8, u8),
     /// MIDI CC number + channel.
     Cc(u8, u8),
+    /// MIDI Pitch Bend on a channel.
+    Bend(u8),
     /// Expander pin.
     Pin(u8),
     /// Quadrature pair.
@@ -43,11 +45,16 @@ struct EncoderBind {
     scale: f32,
     action: Action,
     shift: bool,
+    /// With `scale` below 1: the part of a step not sent yet, so 0.25 is one
+    /// step every four ticks rather than every tick rounded up to one.
+    carry: f32,
 }
 
 #[derive(Debug, Clone)]
 struct FaderBind {
     cc: u8,
+    /// Pitch Bend instead of the CC: the values at its two ends.
+    bend: Option<[i32; 2]>,
     cc_lsb: Option<u8>,
     channel: Option<u8>,
     invert: bool,
@@ -80,10 +87,12 @@ impl Mapper {
         }).collect();
         let encoders = s.encoder.iter().filter(|e| deck_ok(e.deck, deck)).map(|e| EncoderBind {
             cc: e.cc.map(|c| (c, e.channel)), mode: e.cc_mode, pins: e.pins, reverse: e.reverse, scale: e.scale,
-            action: e.action().expect("validated at parse"), shift: e.shift,
+            action: e.action().expect("validated at parse"), shift: e.shift, carry: 0.0,
         }).collect();
         let faders = s.fader.iter().filter(|f| deck_ok(f.deck, deck)).filter_map(|f| Some(FaderBind {
-            cc: f.cc?, cc_lsb: f.cc_lsb, channel: f.channel, invert: f.invert, center_detent: f.center_detent,
+            cc: if f.pitch_bend { 0 } else { f.cc? },
+            bend: f.pitch_bend.then(|| f.bend_range.unwrap_or([-8192, 8191])),
+            cc_lsb: f.cc_lsb, channel: f.channel, invert: f.invert, center_detent: f.center_detent,
             action: f.action().expect("validated at parse"), msb: 0,
         })).collect();
         Mapper { buttons, encoders, faders, shift: false, held: Vec::new() }
@@ -131,9 +140,18 @@ impl Mapper {
         let chosen = layer(&cands, |i| self.encoders[i].shift, shift);
         let mut out = Vec::new();
         for i in chosen {
-            let e = &self.encoders[i];
+            let e = &mut self.encoders[i];
             let d = if e.reverse { -steps } else { steps };
-            out.extend(delta_events(&e.action, d, e.scale));
+            if e.scale < 1.0 && matches!(e.action, Action::Jog | Action::Browse) {
+                // Less than a step per tick: add up, send the whole steps.
+                if e.carry != 0.0 && (e.carry > 0.0) != (d > 0) { e.carry = 0.0; }   // turned back
+                e.carry += d as f32 * e.scale;
+                let whole = e.carry.trunc();
+                e.carry -= whole;
+                if whole != 0.0 { out.extend(delta_events(&e.action, whole as i32, 1.0)); }
+            } else {
+                out.extend(delta_events(&e.action, d, e.scale));
+            }
         }
         out
     }
@@ -198,6 +216,14 @@ impl Mapper {
         out
     }
 
+    /// A Pitch Bend, as signed -8192..8191 (0 = centre).
+    pub fn bend(&mut self, ch: u8, raw: i32) -> Vec<Event> {
+        let key = Key::Bend(ch);
+        let vals: Vec<f32> = self.faders.iter().filter(|f| f.matches(key))
+            .filter_map(|f| f.bend.map(|r| bend_pos(raw, r, f.center_detent))).collect();
+        vals.into_iter().flat_map(|v| self.absolute(key, v)).collect()
+    }
+
     fn pick_buttons(&self, key: Key, as_note_off: bool) -> Vec<usize> {
         let cands: Vec<usize> = self.buttons.iter().enumerate()
             .filter(|(_, b)| b.matches(key, as_note_off)).map(|(i, _)| i).collect();
@@ -241,11 +267,30 @@ impl EncoderBind {
 
 impl FaderBind {
     fn matches(&self, key: Key) -> bool {
-        matches!(key, Key::Cc(n, ch) if n == self.cc && self.channel.is_none_or(|c| c == ch))
+        match (key, self.bend) {
+            (Key::Bend(ch), Some(_)) => self.channel.is_none_or(|c| c == ch),
+            (Key::Cc(n, ch), None) => n == self.cc && self.channel.is_none_or(|c| c == ch),
+            _ => false,
+        }
     }
     fn matches_lsb(&self, key: Key) -> bool {
         matches!((key, self.cc_lsb), (Key::Cc(n, ch), Some(l)) if n == l && self.channel.is_none_or(|c| c == ch))
     }
+}
+
+/// Where a Pitch Bend value sits between the fader's two ends, 0..=1.  When
+/// its centre (0) is inside the range, each half maps to its own half, so a
+/// lopsided range (-492..488) still puts the detent at exactly 0.5.
+fn bend_pos(raw: i32, [a, b]: [i32; 2], detent: bool) -> f32 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let v = if lo < 0 && hi > 0 {
+        if detent && raw == 0 { return 0.5; }
+        if raw < 0 { 0.5 * (raw - lo) as f32 / -lo as f32 } else { 0.5 + 0.5 * raw as f32 / hi as f32 }
+    } else {
+        (raw - lo) as f32 / (hi - lo) as f32
+    };
+    let v = v.clamp(0.0, 1.0);
+    if a > b { 1.0 - v } else { v }
 }
 
 fn deck(e: ControlEvent) -> Event { Event::Deck(e) }
@@ -283,6 +328,12 @@ fn press_events(a: &Action) -> Vec<Event> {
         Cue   => one(deck(ControlEvent::Cue { pressed: true })),
         HotCue { slot } => one(deck(ControlEvent::HotCueTrigger { slot: *slot, held: true })),
         JogTouch => one(deck(ControlEvent::JogTouch { touched: true })),
+        SlipReverse => one(deck(ControlEvent::SlipReverse { held: true })),
+        Reverse => one(deck(ControlEvent::ReverseToggle)),
+        Forward => one(deck(ControlEvent::Forward)),
+        BeatJumpBack => one(deck(ControlEvent::BeatJumpKey { forward: false })),
+        BeatJumpForward => one(deck(ControlEvent::BeatJumpKey { forward: true })),
+        Quantize => one(ui(UiEvent::CycleSetting(crate::settings::Setting::Quantize))),
         TimeMode  => one(ui(UiEvent::TimeMode)),
         AutoCue   => one(ui(UiEvent::AutoCue)),
         WaveColor => one(ui(UiEvent::CycleColor)),
@@ -312,7 +363,9 @@ fn release_events(a: &Action) -> Vec<Event> {
         Action::Cue => vec![deck(ControlEvent::Cue { pressed: false })],
         Action::HotCue { slot } => vec![deck(ControlEvent::HotCueRelease { slot: *slot })],
         Action::JogTouch => vec![deck(ControlEvent::JogTouch { touched: false })],
-        Action::BeatLoop { beats } => vec![deck(ControlEvent::BeatLoop { beats: *beats, held: false })],
+        Action::SlipReverse => vec![deck(ControlEvent::SlipReverse { held: false })],
+        // Not BeatLoop: the deck takes every beat-loop event as a press, so
+        // a release would be the same pad again and end the loop at once.
         _ => Vec::new(),
     }
 }
@@ -389,6 +442,51 @@ mod tests {
         reverse = true
     "#;
 
+    /// A Pitch Bend tempo fader with a lopsided range (the DevAudio panel's
+    /// -492..488): its centre is exactly the middle, its ends are the ends,
+    /// and a value past an end stays at it.
+    #[test]
+    fn a_pitch_bend_fader_spans_its_measured_range() {
+        let mut m = mapper(r#"
+            [[surface]]
+            name = "panel"
+            [surface.midi]
+            port = "x"
+            [[surface.fader]]
+            pitch_bend = true
+            bend_range = [-492, 488]
+            channel = 0
+            action = "tempo"
+        "#, Deck::A);
+        let pos = |m: &mut Mapper, ch: u8, raw: i32| match decks(m.bend(ch, raw))[..] { [CE::TempoFader { position }] => Some(position), _ => None };
+        assert_eq!(pos(&mut m, 0, 0), Some(0.5));
+        assert_eq!(pos(&mut m, 0, -492), Some(0.0));
+        assert_eq!(pos(&mut m, 0, 488), Some(1.0));
+        assert_eq!(pos(&mut m, 0, -246), Some(0.25));
+        assert_eq!(pos(&mut m, 0, 900), Some(1.0), "past the end");
+        assert_eq!(pos(&mut m, 1, 0), None, "another channel");
+        // From the wire: E0 LSB MSB, 0x2000 is the centre.
+        assert!(matches!(decks(super::super::midi::decode(&mut m, &[0xE0, 0x00, 0x40]))[..], [CE::TempoFader { position }] if position == 0.5));
+    }
+
+    /// A tap on a beat-loop button sets the loop and leaves it running: the
+    /// release sends nothing, which the deck would take as the same pad again.
+    #[test]
+    fn a_beat_loop_tap_is_one_press() {
+        let mut m = mapper(r#"
+            [[surface]]
+            name = "board"
+            [surface.i2c]
+            address = 0x20
+            [[surface.button]]
+            pin = 0
+            action = "beat_loop"
+            beats = 4
+        "#, Deck::A);
+        assert!(matches!(decks(m.press(Key::Pin(0), false))[..], [CE::BeatLoop { beats, .. }] if beats == 4.0));
+        assert!(decks(m.release(Key::Pin(0))).is_empty());
+    }
+
     #[test]
     fn shift_layers_a_button_and_releases_what_was_pressed() {
         let mut m = mapper(BOARD, Deck::A);
@@ -406,6 +504,35 @@ mod tests {
         m.press(Key::Pin(1), false);
         assert!(matches!(decks(m.press(Key::Pin(2), false))[..], [CE::HotCueTrigger { slot: 3, held: true }]));
         assert!(matches!(decks(m.release(Key::Pin(2)))[..], [CE::HotCueRelease { slot: 3 }]));
+    }
+
+    /// A jog with `scale` below 1 adds its ticks up: 0.25 sends one step
+    /// every fourth tick, and turning back starts the count again.
+    #[test]
+    fn a_jog_below_one_step_per_tick_adds_up() {
+        let mut m = mapper(r#"
+            [[surface]]
+            name = "ctl"
+            [surface.midi]
+            port = "X"
+            [[surface.encoder]]
+            cc = 0x20
+            cc_mode = "offset64"
+            action = "jog"
+            scale = 0.25
+        "#, Deck::A);
+        let jog = |m: &mut Mapper, v: u8| -> Vec<i32> {
+            decks(m.cc(0, 0x20, v)).into_iter().filter_map(|e| match e { CE::JogDelta { delta, .. } => Some(delta), _ => None }).collect()
+        };
+        let sent: Vec<Vec<i32>> = (0..8).map(|_| jog(&mut m, 65)).collect();
+        assert_eq!(sent.concat(), vec![1, 1], "two steps from eight ticks");
+        assert!(sent[..3].iter().all(|v| v.is_empty()) && sent[3] == vec![1]);
+        jog(&mut m, 65); jog(&mut m, 65); jog(&mut m, 65);   // 0.75 forward …
+        assert!(jog(&mut m, 63).is_empty(), "… is dropped when it turns back");
+        assert!(jog(&mut m, 63).is_empty() && jog(&mut m, 63).is_empty());
+        assert_eq!(jog(&mut m, 63), vec![-1]);
+        // A fast turn: 8 ticks in one message is 2 steps at once.
+        assert_eq!(jog(&mut m, 72), vec![2]);
     }
 
     #[test]

@@ -178,6 +178,15 @@ pub struct Fader {
     pub cc: Option<u8>,
     /// MIDI: the LSB CC of a 14-bit pair, when the controller sends one.
     pub cc_lsb: Option<u8>,
+    /// MIDI: the fader sends Pitch Bend (14-bit, its own message) instead of
+    /// a CC; one per channel.
+    #[serde(default)]
+    pub pitch_bend: bool,
+    /// Pitch Bend: the values it sends at its two ends, as signed -8192..8191
+    /// (0 is its centre): first the end that is position 0 (a tempo fader's
+    /// + end), then the other.  Many tempo faders use only part of the range
+    /// (`opendeck --midi-learn` measures it).  Default: [-8192, 8191].
+    pub bend_range: Option<[i32; 2]>,
     pub channel: Option<u8>,
     /// Flip travel: 127 becomes the bottom of the fader.
     #[serde(default)]
@@ -254,6 +263,7 @@ pub enum ActionName {
     PlayPause, Play, Pause, Sync, Master, Slip, KeyLock, JogMode, LoopIn, LoopOut, Loop, Reloop,
     BeatLoop, BeatJump, HotCueSet, HotCueDelete, MemorySet, MemoryPrev, MemoryNext, MemoryDelete,
     TempoNudge, Load, Back, Eject, Shift, Cue, HotCue, JogTouch,
+    SlipReverse, Reverse, Forward, BeatJumpBack, BeatJumpForward, Quantize,
     TimeMode, AutoCue, WaveColor, PhaseView, Zoom, Screen, PerformMode, PerformBank, PerformDelete, TagTrack,
     Jog, Browse, Tempo, Needle,
 }
@@ -291,6 +301,9 @@ pub fn resolve(n: ActionName, p: Params) -> Result<Action, String> {
         N::Cue => Action::Cue,
         N::HotCue => Action::HotCue { slot: p.slot.ok_or_else(|| need("slot"))? },
         N::JogTouch => Action::JogTouch,
+        N::SlipReverse => Action::SlipReverse, N::Reverse => Action::Reverse, N::Forward => Action::Forward,
+        N::BeatJumpBack => Action::BeatJumpBack, N::BeatJumpForward => Action::BeatJumpForward,
+        N::Quantize => Action::Quantize,
         N::TimeMode => Action::TimeMode, N::AutoCue => Action::AutoCue, N::WaveColor => Action::WaveColor,
         N::PhaseView => Action::PhaseView,
         N::Zoom => Action::Zoom { step: p.step.ok_or_else(|| need("step"))? },
@@ -360,6 +373,18 @@ pub enum Action {
     HotCue { slot: u8 },
     /// Platter touch: holds the transport while down.
     JogTouch,
+    /// The direction lever's SLIP REV: reverse while held.
+    SlipReverse,
+    // ── buttons: taps (the lever, BEAT JUMP by the deck's value, QUANTIZE) ───
+    /// REV: reverse play on / off.
+    Reverse,
+    /// The lever back at FWD: forward play.
+    Forward,
+    /// BEAT JUMP ◀ / ▶ by the deck's BEAT JUMP value.
+    BeatJumpBack,
+    BeatJumpForward,
+    /// QUANTIZE on / off.
+    Quantize,
     // ── display ──────────────────────────────────────────────────────────────
     TimeMode,
     AutoCue,
@@ -500,8 +525,15 @@ impl SurfaceFile {
                 let what = format!("fader {} ({})", n + 1, action_name_str(f.action));
                 let action = f.action().map_err(|m| ConfigError(format!("surface \"{}\": {what}: {m}", s.name)))?;
                 if is_i2c { return err(s, format!("{what}: a PCF8574 has no analog input; a fader needs an ADC (not supported yet)")); }
-                one(&[("cc", f.cc.is_some())], what.clone())?;
+                one(&[("cc", f.cc.is_some()), ("pitch_bend", f.pitch_bend)], what.clone())?;
                 seven(f.cc, &what, "cc")?; seven(f.cc_lsb, &what, "cc_lsb")?; chan(f.channel, &what)?;
+                if f.pitch_bend && f.cc_lsb.is_some() { return err(s, format!("{what}: cc_lsb is for a CC fader; Pitch Bend is 14-bit already")); }
+                if let Some([lo, hi]) = f.bend_range {
+                    if !f.pitch_bend { return err(s, format!("{what}: bend_range needs pitch_bend = true")); }
+                    if !(-8192..=8191).contains(&lo) || !(-8192..=8191).contains(&hi) || lo == hi {
+                        return err(s, format!("{what}: bend_range [{lo}, {hi}] must be two different values in -8192..8191"));
+                    }
+                }
                 if !action.allowed_on(Kind::Fader) { return err(s, format!("{what}: \"{}\" is not a fader action", action.name())); }
             }
             for (n, l) in s.led.iter().enumerate() {

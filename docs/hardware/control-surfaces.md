@@ -149,7 +149,7 @@ it does), and may carry `deck = "A"` / `"B"` and, for buttons and encoders,
 | `pins = [A, B]` | I2C quadrature pair; `steps_per_detent` (default 4) transitions make one step |
 | `cc = N` | MIDI relative CC; `cc_mode` = `twos_complement` (default: 1–63 up, 127–65 down), `offset64` (64 = rest), or `sign_bit` (bit 6 = direction) |
 | `reverse = true` | swap direction |
-| `scale = 1.0` | multiply each step (jog: counts per detent) |
+| `scale = 1.0` | multiply each step (jog: counts per detent); below 1 a jog or browse knob adds its ticks up (0.25 = one step per four ticks) |
 
 ### Faders (absolute, MIDI only today)
 
@@ -157,6 +157,8 @@ it does), and may carry `deck = "A"` / `"B"` and, for buttons and encoders,
 |---|---|
 | `cc = N` | 7-bit value 0–127 |
 | `cc_lsb = N` | the low CC of a 14-bit pair, when the controller sends one |
+| `pitch_bend = true` | the fader sends Pitch Bend instead of a CC (14-bit; one per channel) |
+| `bend_range = [A, B]` | Pitch Bend: the values (-8192..8191) at the end that is position 0 (a tempo fader's + end) and at the other; default `[-8192, 8191]`. Many tempo faders use only part of the range |
 | `invert = true` | 127 becomes the bottom of travel |
 | `center_detent = true` | default: the two middle codes snap to exactly centre (a tempo fader's notch) |
 
@@ -198,7 +200,11 @@ Button actions, and the parameter they take if any:
 | `hot_cue_set`, `hot_cue_delete` | | `slot` |
 | `memory_set`, `memory_prev`, `memory_next`, `memory_delete` | memory cues | |
 | `tempo_nudge` | pitch ± as a fraction per press | `delta = 0.01` (1 %) |
-| `jog_touch` | the platter touch sensor, held | |
+| `jog_touch` | the platter touch sensor, held: in VINYL a `jog` turn then scratches; untouched it nudges | |
+| `slip_reverse` | the direction lever's SLIP REV, held: reverse, then on where forward play would be | |
+| `reverse`, `forward` | REV (reverse on / off); the lever back at FWD (forward play) | |
+| `beat_jump_back`, `beat_jump_forward` | BEAT JUMP ◀ / ▶ by the deck's BEAT JUMP value | |
+| `quantize` | QUANTIZE on / off | |
 | `load`, `back`, `eject` | browser | |
 | `shift` | hold for this surface's shifted layer | |
 | `time_mode`, `auto_cue`, `wave_color`, `phase_view` | display toggles | |
@@ -231,7 +237,46 @@ A parameter an action does not take is an error (`slot = 2` on
 ## MIDI controllers
 
 Any class-compliant USB MIDI controller works; the DJ2Go preset is the
-model. Finding a controller's numbers: `RUST_LOG=opendeck_app::surface=debug`
+model.
+
+### Learning a controller
+
+```bash
+opendeck --midi-learn                     # into the app data dir's controllers.toml
+opendeck --midi-learn --controllers PATH  # another file
+opendeck --midi-learn --deck B            # tag every control deck = "B"
+```
+
+It lists the MIDI inputs, asks which one and what to call it, then asks for
+each function in turn: PLAY, CUE, the direction lever (SLIP REV, REV, back
+to FWD), the platter (scratch), the jog's outer ring (nudge), the platter
+touch, JOG MODE, the tempo fader, MASTER TEMPO, BEAT SYNC, MASTER, SLIP,
+QUANTIZE, hot cues A–H, loop in / out, reloop, 4- and 8-beat loops, BEAT
+JUMP ◀ / ▶, the memory keys, the browse knob, LOAD, BACK and SHIFT. Use the
+control; **Enter** skips a function, **q** saves what was learned and stops.
+
+- Buttons: a Note On becomes `note`, a CC ≥ 64 `cc`, a lone Note Off
+  `note_off`; the channel is kept. A lever left at REV is learned as its
+  note, and moving it back to FWD as that note's release.
+- Encoders: turned clockwise, then counter-clockwise; that gives
+  `cc_mode` and `reverse`. A platter and a ring that send the same CC get
+  one binding (the touch sensor then decides scratch or nudge).
+- The tempo fader: moved from end to end, then left at its + end. A CC
+  fader gets `invert` from where it rests, and a second CC 32 above moving
+  with it becomes `cc_lsb` (14-bit). A Pitch Bend fader gets `pitch_bend`
+  and its measured `bend_range`, + end first.
+- A control already used for another function is refused.
+
+The controller's `[[surface]]` is replaced (or added) and the rest of the
+file is left alone; learning a controller again keeps what you skip, and
+its LEDs. The old file is kept as `controllers.toml.bak`, and the new one is
+checked before it is written. OpenDeck reads it at its next start. A jog
+that moves too far per tick (a nudge too strong) wants a `scale` below 1.0 by
+hand.
+
+### By hand
+
+Finding a controller's numbers: `RUST_LOG=opendeck_app::surface=debug`
 logs every message as `midi rx [name]: [90, 3B, 7F]` — status, number,
 value in hex; `90`/`80` note on/off, `B0` control change, low nibble = channel.
 When the port named in the file is absent, the log lists the ports it does
