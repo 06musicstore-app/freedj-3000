@@ -205,9 +205,19 @@ Link beats when it doesn't.
   switch, and a 2 ms link offset. That's comparable to an interface's
   input and output stages.
 
+## 9a. Drawing the mirror
+
+How a receiver draws a mirrored deck lives in
+[deck-ui-definition.md](deck-ui-definition.md):
+- a TCP control channel (`control=` in the SDP tag) for a handshake;
+- deck state;
+- a UI definition, with a generic mirror as the fallback for any deck that
+  sends none.
+
 ## 10. Not in Overlink
 
-- **Control:** ODP (local and USB), Pro DJ Link and MIDI already carry it.
+- **Control of the deck:** ODP (local and USB), Pro DJ Link and MIDI already
+  carry it. Commands from a mirror are in deck-ui-definition.md §7.
 - **Track files and analysis:** Link's NFS and dbserver carry them; the
   timeline only names the track.
 - **Other rates and formats:** 48 kHz L24 only, the one rate every AES67
