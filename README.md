@@ -87,6 +87,8 @@ what was tested where, is [docs/FEATURES.md](docs/FEATURES.md).
   low-power boards. All three hold a tone within 0.2 cents from −16 % to
   +16 %.
 - OUTPUT GAIN: 0 to −30 dB, never a boost, ramped so a change never clicks.
+- AES67 network output (`OPENDECK_OUT=aes67`): straight into a networked
+  mixer, no sound card, on the mixer's PTP clock.
 
 **Tracks and library**
 - MP3, AAC/M4A, ALAC, FLAC, WAV, AIFF and OGG Vorbis; any sample rate;
@@ -631,6 +633,7 @@ crates/
   mediaserver/  — Serve a music folder to other decks (dbserver + NFS + background analysis)
   stems/        — OverCue-prepared stems (the CDJMODS USB format)
   stemd/        — A stemd-compatible stem server (stems for CDJ-3000s running cdj3k-mods)
+  aes67/        — AES67 network audio out: RTP L24, SAP/SDP, a PTPv2 follower
   plugin/       — OpenDeck as a VST3 / CLAP plugin
   protocol/     — Control events; MCU serial protocol for the RP2350 control surface
   timecode/     — DVS: Serato Control Vinyl / CD decoder and the record-drives-the-deck rules

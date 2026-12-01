@@ -85,6 +85,10 @@ naga     = { version = "22.1", features = ["wgsl-in", "msl-out", "glsl-out", "sp
 
 # midir has no Android backend (USB MIDI there is a Java API): MIDI surfaces
 # are stubbed out on Android, see surface/midi.rs.
+# AES67 network output (audio_aes67.rs): sockets, so not in a browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+opendeck-aes67    = { workspace = true }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 midir             = { workspace = true }
 

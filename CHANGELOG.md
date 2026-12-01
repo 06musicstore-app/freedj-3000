@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- AES67 network output: `OPENDECK_OUT=aes67` sends the deck to the
+  network instead of a sound card, for a networked mixer (Dante in AES67
+  mode, Ravenna, PipeWire). 48 kHz stereo L24 in 1 ms RTP packets to a
+  multicast group (`239.69.c.d:5004` by default), announced by name over
+  SAP. A built-in PTPv2 follower times the packets on the mixer's
+  grandmaster clock, so the deck runs at the mixer's rate; with no
+  grandmaster it runs on the host's clock. See
+  `docs/design/aes67-output.md`.
 - MIDI learn: `opendeck --midi-learn` maps a MIDI controller into
   `controllers.toml` by pressing its controls, with no file to write by
   hand. It lists the MIDI inputs, then asks for each function in turn

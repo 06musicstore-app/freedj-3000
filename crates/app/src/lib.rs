@@ -9,6 +9,8 @@
 
 mod audio;
 mod audio_cpal;
+#[cfg(not(target_arch = "wasm32"))]
+mod audio_aes67;
 pub mod catalog;
 mod audio_out;
 mod spawn;
@@ -5764,7 +5766,10 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
             log::info!("plugin host output at {} Hz", h.sample_rate);
             Box::new(audio_out::HostOut { sample_rate: h.sample_rate, slot: Arc::clone(&h.output) })
         }
-        (None, None) => audio_cpal::default_output()?,
+        (None, None) => match network_output() {
+            Some(o) => o?,
+            None => audio_cpal::default_output()?,
+        },
     };
     if track.is_none() { log::info!("no track given — booting to an empty deck (browse + LOAD to play)"); }
     let audio = AudioHandle::open(out, track.as_deref())?;
@@ -8601,3 +8606,9 @@ mod rb_rgb_tests {
         assert!(d.rb_rgb.is_none(), "a track without one goes back to our bands");
     }
 }
+
+/// `OPENDECK_OUT=aes67`: the deck to the network instead of a sound card.
+#[cfg(not(target_arch = "wasm32"))]
+fn network_output() -> Option<Result<Box<dyn audio_out::AudioOut>>> { audio_aes67::from_env() }
+#[cfg(target_arch = "wasm32")]
+fn network_output() -> Option<Result<Box<dyn audio_out::AudioOut>>> { None }

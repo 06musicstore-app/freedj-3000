@@ -11,6 +11,7 @@ members = [
     "crates/transport",
     "crates/link",
     "crates/net",
+    "crates/aes67",
     "crates/db",
     "crates/rekordbox",
     "crates/nfs",
@@ -45,6 +46,7 @@ opendeck-timestretch = { path = "crates/timestretch" }
 opendeck-timecode    = { path = "crates/timecode" }
 opendeck-link        = { path = "crates/link" }
 opendeck-net         = { path = "crates/net" }
+opendeck-aes67       = { path = "crates/aes67" }
 opendeck-db          = { path = "crates/db" }
 opendeck-ui          = { path = "crates/ui" }
 

@@ -1,0 +1,10 @@
+[package]
+name        = "opendeck-aes67"
+description = "AES67 network audio out: RTP L24 packets, SAP/SDP announcements, and a PTPv2 follower for the media clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log     = { workspace = true }
+socket2 = { workspace = true }
