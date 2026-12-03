@@ -21,9 +21,10 @@ are each a small change; the engine change underneath them is the work.
   channel-agnostic and [overlink.md](overlink.md) already specifies the
   stream (level C, port 5006). nih-plug already has aux output ports and
   `process()` already receives the `AuxiliaryBuffers` we ignore.
-- **Recommendation:** do it. WSOLA or Bungee, 6 channels (mix + 2 stems,
-  third derived), opt-in. The platform tier I was worried about doesn't
-  exist for WSOLA.
+- **Decided (§11):** R3 at full quality for ordinary stereo playback,
+  **Bungee when stems-out is on** — 6 channels (mix + 2 stems, third
+  derived), opt-in. The engine follows the mode rather than being a global
+  preference, which is how the code is already shaped.
 
 ## 1. Why the stretcher is the whole question
 
@@ -285,17 +286,53 @@ affecting the stems stream — moves *away* from the deck being a mixer.
   it in has to be N-channel, or this gets blocked again later.
 - **DVS** feeds `feed_input` with the input pair; untouched by this.
 
+## 11. Decided: the engine follows the mode
+
+**Dan, 2026-12-03: R3 at full quality for ordinary stereo playback; Bungee
+when stems-out is on.** So the engine is not a global preference any more,
+it is a function of the mode — which is exactly how the code is already
+shaped, since `Stretcher::new(engine, sample_rate, channels)` picks the
+engine at the moment the channel count is known.
+
+Why it holds together:
+
+- **Nothing is given up on the stereo path.** R3 stays, and it is already
+  at maximum quality: `REALTIME_R3_OPTIONS`
+  (`crates/timestretch/src/rubberband_sys.rs:27`) is `ENGINE_FINER |
+  PITCH_HIGH_CONSISTENCY | CHANNELS_TOGETHER | TRANSIENTS_CRISP |
+  PHASE_LAMINAR | THREADING_NEVER`. There is no higher setting to reach for.
+- **Bungee is the right second engine, not a compromise.** It derives
+  exactly (−124 dB, §3) and costs 1.94× stereo at 8ch (§2), and it is the
+  better-sounding of the two cheap engines.
+- **It dissolves the pending blind A/B.** Choosing a single global engine
+  was a prerequisite for nothing after all: both can ship, each where it
+  fits.
+
+Three things that follow:
+
+1. **`OPENDECK_STRETCH` needs a precedence rule.** With stems-out on and
+   `OPENDECK_STRETCH=rubberband`, stems-out should win and say so in the
+   log — the alternative is 3.9× the cost *and* no derived stem, which is
+   nobody's intent.
+2. **Turning stems-out on changes the sound of `main` too**, because the
+   engine changed under it. That is more defensible than it first looks:
+   when you are sending stems, the mixer is making the sound, and `main`
+   may not even be in use. Worth a log line rather than a warning.
+3. **Bungee at 6ch rules out one-core boards for stems-out.** Bungee stereo
+   already "takes most of the CPU" on a Zero W by
+   `wsola.rs`'s own account, so 1.63× that is not available there. WSOLA
+   stays the escape hatch — it also derives exactly, so the only thing lost
+   is stretch quality. Not worth building until somebody asks.
+
 ## Open questions for Dan
 
-1. **WSOLA or Bungee?** Both derive exactly. WSOLA is 1.22× stereo at 8ch,
-   Bungee 1.94× — and Bungee is the better-sounding engine, with R3 the
-   default today for that reason. Stems-out may be the thing that decides
-   the blind A/B that's been pending since the Bungee work.
-2. **Is "stems-out means not R3" acceptable?** R3 can still send all N
-   stems explicitly, at ~3.9× stereo and no derived stem. Or stems-out
-   simply forces the engine and the deck says so.
-3. **Which output first?** AES67 has a spec written and a real receiver
+1. **Which output first?** AES67 has a spec written and a real receiver
    (Overdeck). The plugin you can test in Reaper in an afternoon with no
    network. The engine work is identical for both.
-4. **3 or 4 stems** (§5) — I'd ship 3 at 6 channels and let `order=` carry
+2. **3 or 4 stems** (§5) — I'd ship 3 at 6 channels and let `order=` carry
    the width.
+3. **Unrelated but found on the way:** `OPTION_FORMANT_PRESERVED` is the one
+   R3 quality flag we don't set. It does nothing for time-stretching, but it
+   is exactly the flag for pitch-shifted vocals — so it may be worth a
+   listen on KEY SHIFT, which moves up to an octave. Independent of
+   everything above.
