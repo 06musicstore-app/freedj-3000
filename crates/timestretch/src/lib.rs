@@ -569,3 +569,182 @@ mod perf {
         }
     }
 }
+
+// ── How the engines scale with channel count ─────────────────────────────────
+/// Printed by `make perf`. The question this answers: sending stems out of the
+/// deck on their own channels means one stretcher running on 6 or 8 channels
+/// instead of 2 (see docs/design/stems-out.md). WSOLA's correlation search
+/// runs once on a mono downmix whatever the width, so only its overlap-add
+/// scales; the FFT engines do per-channel work throughout. This measures which
+/// is which instead of assuming.
+#[cfg(test)]
+mod perf_channels {
+    use super::*;
+    use opendeck_types::time::Instant;
+    use opendeck_types::PipelineStage;
+
+    const SR: u32 = 48_000;
+    const BLOCK: usize = 512;
+    const SECS: f32 = 4.0;
+
+    /// `ch` channels of *decorrelated* broadband audio: stems are different
+    /// signals, so a signal duplicated across channels would make the downmix
+    /// search unrealistically easy and the memory traffic unrealistically
+    /// friendly.
+    fn signal(ch: usize) -> Vec<f32> {
+        let n = (SECS * SR as f32) as usize;
+        let mut out = Vec::with_capacity(n * ch);
+        let mut lcg: u32 = 0x1234_5678;
+        for i in 0..n {
+            let t = i as f32 / SR as f32;
+            for c in 0..ch {
+                let detune = 1.0 + c as f32 * 0.013;
+                let mut s = 0.0f32;
+                for (f, a) in [(110.0, 0.30), (277.3, 0.22), (523.7, 0.16), (1500.9, 0.10)] {
+                    s += a * (2.0 * std::f32::consts::PI * f * detune * t).sin();
+                }
+                lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                s += 0.05 * ((lcg >> 9) as f32 / (1u32 << 23) as f32 - 0.5);
+                out.push(s * 0.9);
+            }
+        }
+        out
+    }
+
+    fn run(stage: &mut dyn PipelineStage, input: &[f32], ch: usize) -> f64 {
+        let mut scratch = Vec::with_capacity(BLOCK * ch * 8);
+        let t0 = Instant::now();
+        for chunk in input.chunks(BLOCK * ch) {
+            scratch.clear();
+            stage.process(chunk, &mut scratch);
+        }
+        t0.elapsed().as_secs_f64()
+    }
+
+    #[test]
+    fn perf_channel_scaling() {
+        let widths = [2usize, 6, 8];
+        #[allow(clippy::type_complexity)]
+        let mut engines: Vec<(&str, Box<dyn Fn(usize) -> Box<dyn PipelineStage>>)> = vec![
+            ("wsola", Box::new(|ch: usize| Box::new(WsolaStage::new(SR, ch as u8)) as Box<dyn PipelineStage>)),
+        ];
+        #[cfg(bungee)]
+        engines.push(("bungee", Box::new(|ch: usize| Box::new(BungeeStage::new(SR, ch as u8)) as Box<dyn PipelineStage>)));
+        #[cfg(rubberband)]
+        engines.push(("rubberband", Box::new(|ch: usize| Box::new(TimestretechStage::new(SR, ch as u8)) as Box<dyn PipelineStage>)));
+
+        println!("\nchannel scaling at 0.95x ({SECS} s of audio, RTF = cost / audio length)");
+        for (name, make) in &engines {
+            let mut base = 0.0;
+            for ch in widths {
+                let audio = signal(ch);
+                let mut stage = make(ch);
+                stage.set_speed(0.95);
+                run(&mut *stage, &signal(ch)[..BLOCK * ch * 8], ch);   // warm up
+                let mut stage = make(ch);
+                stage.set_speed(0.95);
+                let secs = run(&mut *stage, &audio, ch);
+                let rtf = secs / SECS as f64;
+                if ch == 2 { base = rtf; }
+                println!(
+                    "  {name:11} {ch}ch  RTF {rtf:.4}  = {:.2}x stereo  ({:.0} ms)",
+                    rtf / base, secs * 1000.0,
+                );
+            }
+        }
+        println!();
+    }
+}
+
+// ── One stretcher, N channels: is it a linear operator? ──────────────────────
+/// The "send the mix plus N-1 stems and derive the last by subtraction" plan
+/// (docs/design/stems-out.md §3) is only sound if the stretcher is linear
+/// across its channels — if `stretch(a + b) == stretch(a) + stretch(b)` when
+/// a and b ride in one instance and therefore share one splice schedule.
+///
+/// For WSOLA it must hold exactly: the correlation picks one offset for the
+/// whole frame, and everything after is a per-channel crossfade and copy, both
+/// affine in the sample value. This pins that down, because if a future change
+/// made any per-channel decision (a per-channel search, a limiter, a
+/// normaliser) the derived stem would quietly stop reconstructing and the
+/// residual would show up as a ghost in a mixer channel, not as a test failure
+/// anywhere else.
+#[cfg(test)]
+mod linearity {
+    use super::*;
+    use opendeck_types::PipelineStage;
+
+    const SR: u32 = 48_000;
+    const BLOCK: usize = 512;
+
+    #[test]
+    fn wsola_sums_across_channels() {
+        // 6 channels: mix L R, A L R, B L R, with mix == A + B by construction.
+        let n = SR as usize * 2;
+        let mut audio = Vec::with_capacity(n * 6);
+        let mut lcg: u32 = 0xC0FF_EE11;
+        for i in 0..n {
+            let t = i as f32 / SR as f32;
+            let mut f = [0.0f32; 4];
+            for (k, (freq, amp)) in [(110.0, 0.30), (277.3, 0.22), (523.7, 0.16), (1500.9, 0.10)].iter().enumerate() {
+                f[k] = amp * (2.0 * std::f32::consts::PI * freq * t).sin();
+            }
+            lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = 0.05 * ((lcg >> 9) as f32 / (1u32 << 23) as f32 - 0.5);
+            let (a_l, a_r) = (f[0] + f[2], f[0] - f[2] * 0.5);      // "A": lows + a mid
+            let (b_l, b_r) = (f[1] + f[3] + noise, f[1] * 0.7 + f[3]); // "B": the rest
+            audio.extend_from_slice(&[a_l + b_l, a_r + b_r, a_l, a_r, b_l, b_r]);
+        }
+
+        // The residual, for whichever engines this build has.  Only WSOLA is
+        // asserted: the FFT engines are measured so the numbers are on record,
+        // and whether they are good enough to derive a stem from is a product
+        // decision, not a regression.
+        let measure = |stage: &mut dyn PipelineStage| -> (f32, f32) {
+            let mut out = Vec::new();
+            let mut block = Vec::new();
+            for chunk in audio.chunks(BLOCK * 6) {
+                block.clear();
+                stage.process(chunk, &mut block);
+                out.extend_from_slice(&block);
+            }
+            assert!(!out.is_empty(), "the stretcher produced nothing");
+            let (mut worst, mut energy) = (0.0f32, 0.0f32);
+            for fr in out.chunks_exact(6) {
+                for c in 0..2 {
+                    worst = worst.max((fr[c] - (fr[2 + c] + fr[4 + c])).abs());
+                    energy += fr[c] * fr[c];
+                }
+            }
+            (worst, (energy / (out.len() / 3) as f32).sqrt())
+        };
+
+        let mut stage = WsolaStage::new(SR, 6);
+        stage.set_speed(0.93);                  // a ratio that makes it search
+        let (worst, rms) = measure(&mut stage);
+        println!("wsola 6ch: worst residual {worst:.3e}, rms {rms:.3} ({:.1} dB below signal)",
+                 20.0 * (worst / rms).log10());
+        assert!(
+            worst < 1e-5 * rms.max(1e-3),
+            "WSOLA is not linear across its channels: worst residual {worst:.3e} against rms \
+             {rms:.3}. A derived stem would not reconstruct — see docs/design/stems-out.md",
+        );
+
+        #[cfg(bungee)]
+        {
+            let mut stage = BungeeStage::new(SR, 6);
+            stage.set_speed(0.93);
+            let (worst, rms) = measure(&mut stage);
+            println!("bungee 6ch: worst residual {worst:.3e}, rms {rms:.3} ({:.1} dB below signal)",
+                     20.0 * (worst / rms).log10());
+        }
+        #[cfg(rubberband)]
+        {
+            let mut stage = TimestretechStage::new(SR, 6);
+            stage.set_speed(0.93);
+            let (worst, rms) = measure(&mut stage);
+            println!("rubberband 6ch: worst residual {worst:.3e}, rms {rms:.3} ({:.1} dB below signal)",
+                     20.0 * (worst / rms).log10());
+        }
+    }
+}
