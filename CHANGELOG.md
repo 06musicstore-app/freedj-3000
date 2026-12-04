@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.41] — 2026-12-04
+
 ### Added
 - AES67 network output: `OPENDECK_OUT=aes67` sends the deck to the
   network instead of a sound card, for a networked mixer (Dante in AES67
@@ -41,13 +43,10 @@ All notable changes to this project will be documented in this file.
   per five ticks), where each tick used to round up to a whole step, so a
   jog that nudges too hard can be made gentler. Marius Dege (@degeable),
   PR #98.
-
-### Fixed
-- A controller's beat-loop button set the loop and ended it in the same
-  tap: its release sent the loop again. The release now sends nothing.
-  Marius Dege (@degeable), PR #98.
-
-## [0.3.41] — 2026-11-30
+- CI checks that the Mac app needs nothing installed: every library it
+  loads, each architecture, the macOS version it asks for, and that it
+  starts with Homebrew out of reach (`tools/ci/check-macos-libs.sh`). It
+  runs on pushes that build, and on the app in a release's finished zip.
 
 ### Fixed
 - macOS: the app did not start on a Mac without Homebrew's libusb
@@ -55,12 +54,9 @@ All notable changes to this project will be documented in this file.
   Intel, though only the XDJ panel's fx2 transport uses it. It is built in
   now, and nothing has to be installed. 0.3.35, 0.3.39 and 0.3.40 are
   affected: update, or `brew install libusb`.
-
-### Changed
-- CI checks that the Mac app needs nothing installed: every library it
-  loads, each architecture, the macOS version it asks for, and that it
-  starts with Homebrew out of reach (`tools/ci/check-macos-libs.sh`). It
-  runs on pushes that build, and on the app in a release's finished zip.
+- A controller's beat-loop button set the loop and ended it in the same
+  tap: its release sent the loop again. The release now sends nothing.
+  Marius Dege (@degeable), PR #98.
 
 ## [0.3.40] — 2026-11-29
 
