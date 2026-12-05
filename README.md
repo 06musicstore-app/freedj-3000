@@ -168,7 +168,8 @@ what was tested where, is [docs/FEATURES.md](docs/FEATURES.md).
 - Raspberry Pi 5 at 60 fps; Pi Zero W at 50 fps (below).
 - 🧪 A VST3 / CLAP plugin: the deck inside a DAW, any number of decks per
   host, Pitch, Play, Cue and Platter automatable for juggling and
-  scratching.
+  scratching. Built for Linux, Windows and macOS (universal) on every
+  release; tried in a host on Linux so far.
 - 📋 Running on a CDJ-3000 itself.
 
 **What has been tested on what:**

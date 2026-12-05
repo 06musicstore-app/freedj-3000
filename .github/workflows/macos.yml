@@ -110,11 +110,27 @@ jobs:
           tools/ci/check-macos-libs.sh target/release/opendeck
           mkdir -p out && cp target/release/opendeck "out/opendeck-${{ matrix.arch }}"
 
+      # The deck as a VST3 / CLAP plugin (docs/design/plugin.md). One dylib
+      # per architecture here; the bundle job lipos them and wraps the result
+      # in the two bundle layouts. It must need nothing installed either, so
+      # it goes through the same library check as the app.
+      - name: Build the plugin
+        env:
+          OPENDECK_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cargo build --release -p opendeck-plugin
+          strip -x -o "out/plugin-${{ matrix.arch }}.dylib" target/release/libopendeck_plugin.dylib
+          nm -gU "out/plugin-${{ matrix.arch }}.dylib" | grep -q _clap_entry
+          nm -gU "out/plugin-${{ matrix.arch }}.dylib" | grep -q _GetPluginFactory
+          tools/ci/check-macos-libs.sh "out/plugin-${{ matrix.arch }}.dylib"
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: opendeck-macos-${{ matrix.arch }}
-          path: out/opendeck-${{ matrix.arch }}
+          path: |
+            out/opendeck-${{ matrix.arch }}
+            out/plugin-${{ matrix.arch }}.dylib
           if-no-files-found: error
           retention-days: 1
 
@@ -241,10 +257,89 @@ jobs:
           codesign --verify --deep --strict "$APP"
           tools/ci/check-macos-libs.sh "$APP"
 
+      # The VST3 / CLAP plugin (docs/design/plugin.md), universal, as the two
+      # bundle layouts macOS hosts scan for: a folder with Contents/MacOS/<the
+      # binary>, a BNDL Info.plist naming it, and a PkgInfo. The same dylib
+      # serves both formats -- it exports clap_entry and GetPluginFactory.
+      - name: Package the plugin
+        id: plugin
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          NAME="OpenDeck-$VERSION-plugin-macos-universal"
+          D="plugin/$NAME"
+          lipo -create bin/plugin-aarch64.dylib bin/plugin-x86_64.dylib -output plugin.dylib
+          lipo -info plugin.dylib
+          tools/ci/check-macos-libs.sh plugin.dylib
+          for ext in vst3 clap; do
+            B="$D/OpenDeck.$ext"
+            mkdir -p "$B/Contents/MacOS"
+            cp plugin.dylib "$B/Contents/MacOS/OpenDeck"
+            printf 'BNDL????' > "$B/Contents/PkgInfo"
+            cat > "$B/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key><string>OpenDeck</string>
+              <key>CFBundleIdentifier</key><string>com.audiodestrukt.opendeck.$ext</string>
+              <key>CFBundleExecutable</key><string>OpenDeck</string>
+              <key>CFBundlePackageType</key><string>BNDL</string>
+              <key>CFBundleSignature</key><string>????</string>
+              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+              <key>CFBundleShortVersionString</key><string>$VERSION</string>
+              <key>CFBundleVersion</key><string>$VERSION</string>
+              <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+              <key>NSHighResolutionCapable</key><true/>
+              <key>NSLocalNetworkUsageDescription</key><string>OpenDeck talks Pro DJ Link with the other decks on your network to sync tempo and share tracks.</string>
+              <key>NSMicrophoneUsageDescription</key><string>DVS (MENU → DVS) reads the timecode record on your audio interface's input to play the deck from a turntable. Nothing is recorded or sent anywhere.</string>
+          </dict>
+          </plist>
+          PLIST
+            plutil -lint "$B/Contents/Info.plist"
+            # Ad-hoc signature, as for the app: Apple Silicon will not load an
+            # unsigned binary, and the bundle is sealed after Info.plist.
+            codesign --force --deep -s - "$B"
+            codesign --verify --deep --strict "$B"
+            lipo "$B/Contents/MacOS/OpenDeck" -verify_arch arm64 x86_64
+            nm -gU "$B/Contents/MacOS/OpenDeck" | grep -q _clap_entry
+            nm -gU "$B/Contents/MacOS/OpenDeck" | grep -q _GetPluginFactory
+          done
+          cp docs/design/plugin.md "$D/PLUGIN.md"
+          cat > "$D/README-PLUGIN.txt" <<'TXT'
+          OpenDeck as a VST3 / CLAP plugin (macOS, universal, experimental)
+
+          Install: copy OpenDeck.vst3 into ~/Library/Audio/Plug-Ins/VST3
+                   and/or OpenDeck.clap into ~/Library/Audio/Plug-Ins/CLAP
+                   (or the same folders under /Library for every user), then
+                   rescan in your DAW.
+
+          The whole deck runs inside the host: its audio lands on a track and
+          its Pitch is automatable. The deck draws its own window, one deck per
+          DAW process.
+
+          The bundles carry an ad-hoc signature only -- no Apple Developer ID,
+          not notarized. A host that insists on a notarized plugin will refuse
+          to load them; most do not. If macOS quarantines the download, run
+          `xattr -dr com.apple.quarantine OpenDeck.vst3`.
+
+          Built and symbol-checked on CI, but not yet tried in a Mac host:
+          REAPER 7.60 on Linux is the only tested one. Details in PLUGIN.md.
+          TXT
+          ditto -c -k --sequesterRsrc --keepParent "$D" "plugin/$NAME.zip"
+          ls -l plugin/*.zip
+          echo "zip=plugin/$NAME.zip" >> "$GITHUB_OUTPUT"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenDeck-${{ needs.version.outputs.version }}-macos-universal
           path: ${{ steps.pkg.outputs.zip }}
+          if-no-files-found: error
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeck-${{ needs.version.outputs.version }}-plugin-macos-universal
+          path: ${{ steps.plugin.outputs.zip }}
           if-no-files-found: error
 

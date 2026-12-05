@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- The VST3 / CLAP plugin is built for Windows and macOS too, and a release
+  carries all three: `…-plugin-linux-x86_64.tar.gz`,
+  `…-plugin-windows-x64.zip` and `…-plugin-macos-universal.zip` (Apple
+  Silicon and Intel in one bundle). Copy `OpenDeck.vst3` or `OpenDeck.clap`
+  into the folder the DAW scans and rescan; the release notes give the folder
+  for each. CI checks every build exports both entry points, and the macOS
+  bundles are ad-hoc signed and go through the same library check as the app,
+  so they cannot need anything installed. REAPER 7.60 on Linux is still the
+  only host the deck has run in: the Windows and macOS builds are untried
+  there.
+
+### Fixed
+- The plugin did not compile for Windows at all: it pinned itself in memory
+  with `dladdr` / `dlopen`, which Windows has no equivalent of by those
+  names. It uses `GetModuleHandleEx` with `GET_MODULE_HANDLE_EX_FLAG_PIN`
+  there. The error was in plain sight in every Windows CI run, under a step
+  marked informational.
+
 ## [0.3.41] — 2026-12-04
 
 ### Added

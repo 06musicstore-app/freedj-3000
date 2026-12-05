@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Does a macOS build run on a Mac with nothing installed?
 #
-#   tools/ci/check-macos-libs.sh OpenDeck.app | BINARY
+#   tools/ci/check-macos-libs.sh OpenDeck.app | BINARY | LIBRARY.dylib
 #
 # A library picked up from the build machine (Homebrew's libusb, in the
 # releases up to 0.3.39) works there, and stops the app from starting on
@@ -14,6 +14,11 @@
 #    (checked when that is set);
 # 3. the program starts with Homebrew's, MacPorts' and /usr/local's files
 #    out of reach, as on a Mac without them (the architecture this Mac runs).
+#
+# Given a library instead of a program (the VST3 / CLAP plugin's dylib), only
+# 1 and 2 are checked: there is nothing to start. Its loads are the ones that
+# matter anyway -- a plugin that drags in Homebrew's libusb fails a DAW's scan
+# on a Mac without it, exactly as the app failed to open.
 set -euo pipefail
 IN="${1:?usage: check-macos-libs.sh OpenDeck.app | BINARY}"
 bad=0
@@ -24,7 +29,11 @@ if [ -d "$IN" ]; then
 else
   MAIN="$IN"
 fi
-[ -x "$MAIN" ] || { echo "macos-libs: no program at $MAIN" >&2; exit 1; }
+[ -f "$MAIN" ] || { echo "macos-libs: nothing at $MAIN" >&2; exit 1; }
+# A library has no entry point, so the start test below is skipped for one.
+LIB=0
+file -b "$MAIN" | grep -q 'shared library' && LIB=1
+[ "$LIB" = 1 ] || [ -x "$MAIN" ] || { echo "macos-libs: no program at $MAIN" >&2; exit 1; }
 
 # a <= b, as versions.
 at_most() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
@@ -60,6 +69,12 @@ while IFS= read -r -d '' f; do
   done
 done < <(find "$IN" -type f -print0)
 [ "$n" -gt 0 ] || fail "no Mach-O files in $IN"
+
+if [ "$LIB" = 1 ]; then
+  [ "$bad" -eq 0 ] || exit 1
+  echo "macos-libs: ok ($n checked; a library, so not started)"
+  exit 0
+fi
 
 # Start it as on a Mac without them.
 CLEAN='(version 1) (allow default) (deny file-read* file-map-executable

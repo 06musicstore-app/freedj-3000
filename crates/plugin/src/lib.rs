@@ -229,16 +229,45 @@ extern "C" fn shutdown_decks() {
 /// otherwise pull its code out from under it (REAPER crashed on quit).  And
 /// close the decks at exit (`shutdown_decks`): registered after the GPU
 /// driver has loaded, it runs before the driver's destructors.
+///
+/// The pinning itself is per-platform: `dlopen` with `RTLD_NODELETE` on
+/// Unix, and on Windows `GetModuleHandleEx` with `GET_MODULE_HANDLE_EX_FLAG_PIN`,
+/// which raises the module's reference count so high that `FreeLibrary` can
+/// never drop it.  Both take this function's own address to find the module
+/// they are in, so neither needs the file's name.
 fn pin_library() {
     static PINNED: std::sync::Once = std::sync::Once::new();
     PINNED.call_once(|| unsafe {
         libc::atexit(shutdown_decks);
-        let mut info: libc::Dl_info = std::mem::zeroed();
-        if libc::dladdr(pin_library as *const libc::c_void, &mut info) != 0 && !info.dli_fname.is_null() {
-            let h = libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NODELETE);
-            if h.is_null() { log::warn!("plugin: could not pin the library in memory"); }
-        }
+        pin_this_module();
     });
+}
+
+#[cfg(unix)]
+unsafe fn pin_this_module() {
+    let mut info: libc::Dl_info = std::mem::zeroed();
+    if libc::dladdr(pin_library as *const libc::c_void, &mut info) != 0 && !info.dli_fname.is_null() {
+        let h = libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NODELETE);
+        if h.is_null() { log::warn!("plugin: could not pin the library in memory"); }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn pin_this_module() {
+    // GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    const FLAGS: u32 = 0x1 | 0x4;
+    extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut std::ffi::c_void) -> i32;
+    }
+    let mut module = std::ptr::null_mut();
+    if GetModuleHandleExW(FLAGS, pin_library as *const u16, &mut module) == 0 {
+        log::warn!("plugin: could not pin the library in memory");
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+unsafe fn pin_this_module() {
+    log::warn!("plugin: no way to pin the library in memory on this platform");
 }
 
 /// This deck's screen from the host's `OVERDECK_DISPLAY` template, if the

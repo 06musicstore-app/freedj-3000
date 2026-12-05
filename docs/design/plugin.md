@@ -1,8 +1,16 @@
 # OpenDeck as a plugin (VST3 / CLAP)
 
 Status: first cut 2026-11-20; any number of instances since 2026-11-21.
-Runs in REAPER 7.60 on Linux (CLAP and VST3); untested in other hosts and on
-macOS / Windows.
+Runs in REAPER 7.60 on Linux (CLAP and VST3); untested in other hosts.
+
+Builds for all three desktops since 2026-12-04, and a release carries one
+each: Linux x86_64, Windows x64, and a universal macOS bundle (Apple Silicon
+and Intel).  CI checks each one exports both entry points (`clap_entry` and
+`GetPluginFactory`), and the macOS dylib goes through
+`tools/ci/check-macos-libs.sh` as the app does, so a plugin cannot drag in a
+library from the build machine and fail a DAW's scan on someone else's Mac.
+Nobody has yet loaded the Windows or macOS build in a host there — that is
+the next thing to do with them, not something the symbol checks establish.
 
 ## What it is
 

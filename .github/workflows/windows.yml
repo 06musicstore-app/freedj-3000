@@ -120,3 +120,34 @@ jobs:
           path: ${{ steps.pkg.outputs.zip }}
           if-no-files-found: error
 
+
+      # The deck as a VST3 / CLAP plugin (docs/design/plugin.md): one DLL,
+      # bundled both ways.  A VST3 on Windows is a folder whose binary is
+      # Contents/x86_64-win/<name>.vst3; a CLAP is the DLL itself, renamed.
+      - name: Build the plugin
+        shell: bash
+        env:
+          OPENDECK_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          cargo build --release -p opendeck-plugin
+          V=${{ steps.ver.outputs.version }}
+          d=OpenDeck-$V-plugin-windows-x64
+          mkdir -p "$d/OpenDeck.vst3/Contents/x86_64-win"
+          cp target/release/opendeck_plugin.dll "$d/OpenDeck.clap"
+          cp "$d/OpenDeck.clap" "$d/OpenDeck.vst3/Contents/x86_64-win/OpenDeck.vst3"
+          # Both entry points are there. The export table carries the names as
+          # plain text, and there is no MSVC dumpbin on PATH on this runner,
+          # so this is a string check -- weaker than Linux's `nm`, but it does
+          # catch a DLL built without one of the two formats enabled.
+          grep -aq clap_entry "$d/OpenDeck.clap"
+          grep -aq GetPluginFactory "$d/OpenDeck.clap"
+          7z a -tzip "$d.zip" "$d" >/dev/null
+          ls -l "$d.zip"
+          echo "PLUGIN_ZIP=$d.zip" >> "$GITHUB_ENV"
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeck-${{ steps.ver.outputs.version }}-plugin-windows-x64
+          path: ${{ env.PLUGIN_ZIP }}
+          if-no-files-found: error
