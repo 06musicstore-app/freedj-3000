@@ -146,7 +146,7 @@ jobs:
           if has 'OpenDeck-*-plugin-*'; then cat >> $N <<'MD'
 
           ### VST3 / CLAP plugin (experimental)
-          The whole deck inside a DAW: its audio on a track, its **Pitch** automatable. One deck per DAW process; the deck opens its own window. Unpack and copy the bundle into the folder your DAW scans, then rescan:
+          The whole deck inside a DAW: its audio on a track, its **Pitch**, **Play**, **Cue** and jog automatable. Any number of instances, each its own deck with its own window (they share one event loop, so the windows are the deck's own, not the host's plugin editor). Unpack and copy the bundle into the folder your DAW scans, then rescan:
           MD
           if has 'OpenDeck-*-plugin-linux-*.tar.gz'; then cat >> $N <<'MD'
           - **Linux x86_64** (`…-plugin-linux-x86_64.tar.gz`): `OpenDeck.vst3` → `~/.vst3`, `OpenDeck.clap` → `~/.clap`.
