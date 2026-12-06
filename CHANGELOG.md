@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.42] — 2026-12-06
 
 ### Added
 - The VST3 / CLAP plugin is built for Windows and macOS too, and a release
@@ -22,6 +22,10 @@ All notable changes to this project will be documented in this file.
   names. It uses `GetModuleHandleEx` with `GET_MODULE_HANDLE_EX_FLAG_PIN`
   there. The error was in plain sight in every Windows CI run, under a step
   marked informational.
+- The release notes told people the plugin was one deck per DAW process.
+  Any number of instances has worked since 2026-11-21, each its own deck
+  with its own window. The notes now say so, and name the other
+  automatable parameters (Play, Cue and the jog, not only Pitch).
 
 ## [0.3.41] — 2026-12-04
 
