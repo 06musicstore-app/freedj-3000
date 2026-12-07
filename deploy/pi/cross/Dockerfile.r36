@@ -14,7 +14,11 @@
 #   deploy/pi/cross/build.sh r36   # → target/aarch64-unknown-linux-gnu/release/opendeck (glibc 2.31)
 FROM debian:bullseye
 ARG SDL_VERSION=2.26.5
-RUN dpkg --add-architecture arm64 \
+# Debian 11 is past its LTS end: its security suite's pool is gone (404s), so
+# take the frozen main archive only.  A build container, never shipped.
+RUN rm -f /etc/apt/sources.list.d/* \
+ && echo "deb http://deb.debian.org/debian bullseye main" > /etc/apt/sources.list \
+ && dpkg --add-architecture arm64 \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl cmake make pkg-config \
