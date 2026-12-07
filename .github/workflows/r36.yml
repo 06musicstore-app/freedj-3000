@@ -1,0 +1,78 @@
+name: R36 handhelds
+
+# The RK3326 handhelds (R36S, R36 Ultra and kin): the port zip
+# (deploy/r36/README.md), built against glibc 2.31 and smoke-tested under
+# qemu: the aarch64 binary must load a track, play it with key lock and draw
+# a frame on SDL, or nothing is published.
+#
+#   release.yml (tag v*) calls this with `version`; the zip lands in the
+#   OpenDeck-* artifact it publishes as OpenDeck-<version>-r36.zip.
+#   Actions tab → "R36 handhelds" → Run workflow: run artifact only.
+#   A push to main that touches the port or the code it leans on builds and
+#   tests it too, so it cannot rot between releases.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to name the zip after (e.g. 0.4.0)
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - deploy/r36/**
+      - deploy/pi/cross/**
+      - crates/app/src/sdl_backend.rs
+      - crates/app/src/gamepad.rs
+      - .github/workflows/r36.yml
+
+permissions:
+  contents: read
+
+jobs:
+  r36:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.version || format('0.0.0-{0}', github.sha) }}
+    steps:
+      - uses: actions/checkout@v4
+      # Runs the aarch64 binary for the smoke test (binfmt, fix-binary).
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build (glibc 2.31, SDL renderer)
+        run: OPENDECK_VERSION="$VERSION" deploy/pi/cross/build.sh r36
+
+      # In the build image: Debian 11's arm64 glibc and ALSA, and the SDL it
+      # linked against (dummy video).  ArkOS's own system was checked by hand
+      # (deploy/r36/README.md); this guards against a build that no longer
+      # starts at all.
+      - name: Smoke test under qemu
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/work -w /work opendeck-cross-r36 sh -c '
+            HOME=/tmp LD_LIBRARY_PATH=/opt/sdl-aarch64/lib:/usr/aarch64-linux-gnu/lib \
+            SDL_VIDEODRIVER=dummy OPENDECK_RENDERER=sdl OPENDECK_BARE_SCREEN=1 OPENDECK_WINDOW=720x720 \
+            OPENDECK_STRETCH=wsola OPENDECK_DVS=off OPENDECK_MLOCK=0 OPENDECK_AUDIO=null OPENDECK_LINK_IFACE=lo \
+            OPENDECK_SCREENSHOT=/work/target/r36/smoke.png OPENDECK_SCREENSHOT_FRAME=30 \
+            timeout 300 target/r36/aarch64-unknown-linux-gnu/release/opendeck-stripped amplificate.mp3' 2>&1 | tail -20
+          test -s target/r36/smoke.png
+
+      - name: Package
+        run: |
+          deploy/r36/package.sh
+          mkdir -p dist
+          mv target/r36/opendeck-r36.zip "dist/OpenDeck-$VERSION-r36.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeck-${{ env.VERSION }}-r36
+          path: dist/OpenDeck-*-r36.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r36-smoke-frame
+          path: target/r36/smoke.png

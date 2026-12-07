@@ -130,7 +130,7 @@ Formats, bit depths, sample rates, tags and key-lock accuracy in detail:
 | App Store: OpenDeck DJ (iPhone + iPad) | ✅ |
 | Raspberry Pi 5 (60 fps, ~0.6 of a core playing) | ✅ |
 | Raspberry Pi Zero W (SDL renderer on KMSDRM, WSOLA): 50 fps in the XDJ-1000MK2 layout, 21 in the CDJ-3000 one (BENCHMARKS.md, 2026-11-24) | ✅ |
-| R36 handhelds (RK3326, R36S / R36 Ultra): glibc-2.31 aarch64 build + PortMaster port, SDL renderer, the pad as the controls (deploy/r36/) | 🧪 builds; not run on a device; the CDJ-3000 screen is cut off at the right on these panels |
+| R36 handhelds (RK3326, R36S / R36 Ultra): glibc-2.31 aarch64 build, a Ports-menu port (PortMaster optional), SDL on the Mali (GLES2), the pad as the controls (deploy/r36/); `OpenDeck-<v>-r36.zip` on every release, smoke-tested under qemu | 🧪 builds; not run on a device; the CDJ-3000 screen is cut off at the right on these panels |
 | Game controllers (SDL backend): each button is the key that does the same thing (A = CUE, B = PLAY, D-pad, shoulders = BEAT JUMP / memory CALL, SELECT = SHIFT) | ✅ (user-level test; on a real pad untested) |
 | Running on a CDJ-3000 itself | 📋 designed, not built |
 | VST3 / CLAP plugin: the deck inside a DAW, its audio into the mixer, Pitch automatable; any number of decks per host, each in its own window or drawn into the host's screen (Overdeck's display contract), track saved with the project; Play / Cue / Platter automation for juggling and scratching (docs/design/plugin.md) | 🧪 REAPER 7.60 on Linux: two decks into a crossfader, a juggle + scratch routine; a crash at quit still open. Linux, Windows and universal macOS bundles on every release since 0.3.42; neither of the two new ones has been loaded in a host yet |

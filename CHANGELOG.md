@@ -13,6 +13,10 @@ All notable changes to this project will be documented in this file.
   the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
   table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
   `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
+- **R36 in every release**: a `v*` tag publishes `OpenDeck-<version>-r36.zip`
+  (`.github/workflows/r36.yml`), and only after the aarch64 binary has loaded,
+  played and drawn a frame under qemu. A push to main that touches the port
+  builds and tests it too.
 - `examples/rt_budget`: what runs in real time on a board: decode, each
   key-lock engine and one HTDemucs stems chunk against the audio they make,
   with peak memory. The R36 launcher no longer needs PortMaster: it carries
