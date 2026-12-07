@@ -183,6 +183,10 @@ longer than that, because phase 3's UI is the real work.
 2. **The dual-layer deck** (WORKSTREAMS C4). Two `Player`s under one control
    surface, a layer switch, separate or summed outputs. Denon ships this on
    the SC6000; Pioneer does not. Needs phases 0–2 and little else.
+   *Update 2026-12-07:* built without phase 0 by moving the **screen**
+   between two whole decks rather than the deck between screens
+   ([`dual-deck.md`](dual-deck.md)). Phases 0–2 are still what a sampler's
+   voice pool and a shared Link stack for both layers need.
 3. **A two-deck app.** Two `Player`s, two screens, a crossfader. Useful on an
    iPad, but it is the mixer the non-goals excluded, and it competes with
    everything.

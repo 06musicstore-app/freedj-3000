@@ -26,6 +26,7 @@
 //! | `shot=<path>` | save the next frame as a PNG and carry on |
 //! | `seek=<seconds>` | NEEDLE SEARCH to that point of the loaded track |
 //! | `deckview` | DECK VIEW: full deck ↔ screen only (the F key) |
+//! | `layer` | dual deck (`--deck-b`): flip the screen to the other layer (the TAB key); the script moves with it |
 //! | `quit` | exit the process (status 0) |
 //!
 //! The button actions use the emulator's names on purpose: one scenario
@@ -62,6 +63,8 @@ pub enum Action {
     DeckView,
     /// KEY SHIFT to this many semitones.
     KeyShift(i8),
+    /// Dual deck: flip the screen to the other layer (TAB).
+    Layer,
 }
 
 /// Parse a script; entries are sorted by time. Errors name the bad entry.
@@ -82,6 +85,7 @@ pub fn parse(src: &str) -> Result<Vec<(f64, Action)>, String> {
             "gridreset" => Action::GridReset,
             "quit" => Action::Quit,
             "deckview" => Action::DeckView,
+            "layer" => Action::Layer,
             _ if act.starts_with("screen=") => Action::Screen(act[7..].to_string()),
             _ if act.starts_with("open=") => Action::Open(act[5..].to_string()),
             _ if act.starts_with("source=") => Action::Source(act[7..].to_string()),
@@ -190,6 +194,13 @@ mod tests {
         ]);
         assert!(parse("1:select=x").is_err());
         assert!(parse("1:category=").is_err());
+    }
+
+    /// `layer` flips a dual deck's screen to the other layer, as TAB does.
+    #[test]
+    fn parses_layer() {
+        let v: Vec<Action> = parse("4:layer; 5:play; 8:layer").unwrap().into_iter().map(|(_, a)| a).collect();
+        assert_eq!(v, vec![Action::Layer, Action::Play, Action::Layer]);
     }
 
     /// `source=` opens a SOURCE row by its label (a stick: `USB: CDJ2`); the

@@ -254,6 +254,10 @@ pub struct DeckSnapshot<'a> {
     /// (its track's detail waveform, track tempo and playhead in seconds).
     pub local_wave:   Option<&'a opendeck_analysis::waveform::WaveformCache>,
     pub remote_wave:  Option<RemoteWaveView>,
+    /// `remote_wave` is the other layer of a dual deck (`--deck-b`), not a
+    /// player on Link: the strip is drawn whether or not this deck is master
+    /// and whether or not anyone is on the network.
+    pub layer_peer:   bool,
     /// INFO's player tabs: the players heard, the tab selected (our own
     /// number until another is tapped), and that player's track once fetched.
     pub peers:        Vec<PeerBrief>,
@@ -288,6 +292,10 @@ pub struct RemoteWaveView {
     /// The loop it reports as active (CDJ-3000 status), start and end in
     /// its track's seconds.
     pub active_loop: Option<(f64, f64)>,
+    /// A dual deck's other layer: what to call it on the strip ("B  Love My
+    /// House · 125.0"), so both tracks are named on screen.  None for a
+    /// player on Link (the badge beside the slot numbers it).
+    pub label: Option<String>,
 }
 
 impl DeckSnapshot<'_> {
@@ -336,7 +344,7 @@ impl<'a> DeckSnapshot<'a> {
             remain_mode: true, auto_cue: false, slip: false, sync: false, master: false, zoom_grid_mode: false,
             grid_edited: false, cue_set: false, sync_offset: 0.0, source_link: false, phase_ticks_view: false,
             linked: false, master_player: 0, player: 1, link_addr: String::new(), ip_line: String::new(), link_peers: String::new(),
-            cols_visible: 1.0, local_wave: None, remote_wave: None, peers: Vec::new(), info_player: 0, remote_info: None, beat_grid: None, beat2_bpm: 0.0, beat2_phase_beats: 0.0, beat2_beat_in_bar: 0, key_shift: 0,
+            cols_visible: 1.0, local_wave: None, remote_wave: None, layer_peer: false, peers: Vec::new(), info_player: 0, remote_info: None, beat_grid: None, beat2_bpm: 0.0, beat2_phase_beats: 0.0, beat2_beat_in_bar: 0, key_shift: 0,
         }
     }
 }

@@ -147,6 +147,24 @@ impl Remote {
     }
 }
 
+/// The record a player sends over LINK ([`fetch_wave`]), made from this
+/// process's own analysis instead: the blobs `opendeck_mediaserver` builds to
+/// serve a track (detail, 3-band detail, colour detail, beats).  The dual
+/// deck's stacked strip draws the other layer from it, with no network.
+///
+/// `detail` is the bare entries, one byte per 1/150 s (height in the low 5
+/// bits, whiteness above), with no blob header in front: index 0 is the
+/// track's start, which is how the strip reads it.
+pub(crate) fn wave_data_local(detail: Vec<u8>, band_detail: &[u8], rgb_detail: &[u8],
+                              beats: Vec<opendeck_dbserver::GridBeat>) -> WaveData {
+    WaveData {
+        bytes: detail,
+        beats,
+        bands: band_detail.chunks_exact(3).map(|e| [e[0], e[1], e[2]]).collect(),
+        rgb:   rgb_detail.chunks_exact(2).map(|e| pwv5_entry(u16::from_be_bytes([e[0], e[1]]))).collect(),
+    }
+}
+
 /// One PWV5 colour-detail entry (big-endian u16): red, green, blue (3 bits
 /// each, from the top) and height (5 bits), the low 2 bits unused.
 fn pwv5_entry(v: u16) -> [u8; 4] {
@@ -252,6 +270,21 @@ mod tests {
         assert_eq!(pwv5_entry(0b111_000_101_11111_00), [7, 0, 5, 31]);
         assert_eq!(pwv5_entry(0), [0, 0, 0, 0]);
         assert_eq!(pwv5_entry(0b000_111_000_00001_11), [0, 7, 0, 1], "the low 2 bits are not height");
+    }
+
+    /// The dual deck's strip reads the other layer from blobs made here: the
+    /// served 3-byte band entries and 2-byte colour entries come out as the
+    /// same records a player's reply gives, and the detail bytes as they are
+    /// (no blob header: entry 0 is the track's start).
+    #[test]
+    fn local_wave_data_is_what_a_player_would_send() {
+        let colour = 0b111_000_101_11111_00u16.to_be_bytes();
+        let d = wave_data_local(vec![9, 8, 7], &[1, 2, 3, 4, 5, 6], &[colour[0], colour[1], 0, 0],
+                                vec![opendeck_dbserver::GridBeat { beat_in_bar: 1, bpm: 125.0, time_ms: 40 }]);
+        assert_eq!(d.bytes, vec![9, 8, 7], "detail untouched, no header");
+        assert_eq!(d.bands, vec![[1, 2, 3], [4, 5, 6]]);
+        assert_eq!(d.rgb, vec![[7, 0, 5, 31], [0, 0, 0, 0]]);
+        assert_eq!(d.beats.len(), 1);
     }
 
     #[test]

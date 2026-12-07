@@ -723,8 +723,9 @@ fn draw_phase_meter(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32) {
         label(ui, b.center(), Align2::CENTER_CENTER, snap.master_player, 17.0, u, Color32::BLACK);
     }
     let r = lay.meter;
-    // This deck is the sync master: the slot says so (both views).
-    if snap.master {
+    // This deck is the sync master: the slot says so (both views) — unless
+    // it is one layer of a dual deck, whose slot shows the other layer.
+    if snap.master && !snap.layer_peer {
         let t = Rect::from_center_size(r.center(), Vec2::new(190.0 * u, 32.0 * u));
         p.rect_filled(t, 2.0, BARS_ORANGE);
         label(ui, t.center(), Align2::CENTER_CENTER, "MASTER PLAYER", 18.0, u, Color32::BLACK);
@@ -734,7 +735,8 @@ fn draw_phase_meter(ui: &Ui, snap: &DeckSnapshot, lay: &Layout, u: f32) {
     if resp.clicked() { toggle_meter(ui.ctx()); }
     // Shown once there is another player to follow; the meter of a deck
     // alone has nothing to measure against.
-    if !(snap.linked || snap.beat2_bpm > 0.0) { return; }
+    // A dual deck's other layer is always there to show.
+    if !(snap.linked || snap.beat2_bpm > 0.0 || snap.layer_peer) { return; }
     if !meter_shown(ui.ctx()) { return draw_wave_view(ui, snap, wave_view_rect(lay), lay.wave.center().x, lay.wave.width(), u); }
     let beat_px = 73.0 * u;
     let cx = r.center().x;
@@ -862,6 +864,15 @@ fn draw_wave_view(ui: &Ui, snap: &DeckSnapshot, r: Rect, cx: f32, wave_w: f32, u
                 }
             }
             x += 1.0;
+        }
+        // A dual deck's other layer: its letter, title and tempo, top left
+        // on a dark plate so it reads over the waveform.
+        if let Some(name) = &w.label {
+            let font = FontId::proportional(13.0 * u);
+            let g = ui.painter().layout_no_wrap(name.clone(), font, TEXT);
+            let at = Pos2::new(r.min.x + 6.0 * u, r.min.y + 3.0 * u);
+            p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0 * u, 1.0 * u), g.size() + Vec2::new(6.0 * u, 2.0 * u)), 2.0, Color32::from_black_alpha(190));
+            p.galley(at, g, TEXT);
         }
         // Its beat grid, drawn where its beats are in the track.
         let span = (r.width() / per_sec) * 0.6;

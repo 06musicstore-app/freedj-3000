@@ -322,6 +322,8 @@ impl OpenDeck {
                 display: display_path(std::env::var("OVERDECK_DISPLAY").ok().as_deref(), number),
             }),
             follow,
+            // The host's output: no sound card of its own.
+            audio_device: None,
         };
         match DeckHost::get() {
             Ok(h) => { h.add(id, cfg); self.deck = Some((id, number)); log::info!("plugin: deck {id} (No. {number}) starting"); }

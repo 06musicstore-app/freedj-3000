@@ -44,8 +44,11 @@ pub struct CpalOut {
 /// interface (a USB card not plugged in, or dropped in a supply dip) still
 /// comes up on Linux (the Pi appliance): silent, and on the interface as
 /// soon as it appears.  Elsewhere a missing device is an error.
-pub fn default_output() -> Result<Box<dyn AudioOut>> {
-    let want = wanted_device();
+///
+/// `want` is part of a device's name, `None` the host's default; the caller
+/// passes [`wanted_device`] (`--audio-device`) unless it names its own (a
+/// dual deck's second layer, `--audio-device-b`).
+pub fn output(want: Option<String>) -> Result<Box<dyn AudioOut>> {
     match open_device(want.as_deref()) {
         Ok((device, config)) => {
             log::info!(
@@ -70,7 +73,7 @@ pub fn default_output() -> Result<Box<dyn AudioOut>> {
 }
 
 /// `OPENDECK_AUDIO_DEVICE`, if it names anything.
-fn wanted_device() -> Option<String> {
+pub(crate) fn wanted_device() -> Option<String> {
     std::env::var("OPENDECK_AUDIO_DEVICE").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
@@ -88,6 +91,11 @@ pub(crate) fn match_device(names: &[String], query: &str) -> Option<usize> {
     if q.is_empty() { return None; }
     names.iter().position(|n| n.to_lowercase() == q)
         .or_else(|| names.iter().position(|n| n.to_lowercase().contains(&q)))
+}
+
+/// A device that is a sound server's mixing point rather than a card.
+pub(crate) fn is_sound_server(name: &str) -> bool {
+    matches!(name, "pipewire" | "pulse" | "jack" | "default" | "sysdefault")
 }
 
 /// The fixed period to ask the device for: `want` brought inside the range
@@ -167,7 +175,8 @@ pub struct Waiting { pub want: Option<String> }
 
 #[cfg(target_os = "linux")]
 impl Waiting {
-    /// Wait for whatever the host's default is (tests, and the plain case).
+    /// Wait for whatever the host's default is.
+    #[cfg(test)]
     pub fn any() -> Waiting { Waiting { want: None } }
 }
 
@@ -300,6 +309,14 @@ fn build_stream(device: &cpal::Device, config: &cpal::StreamConfig, src: &Render
     // Linux the supervisor would then rebuild it for ever.  Bring it inside
     // the device's range, or give up on it and take the device's own.
     let mut config = config.clone();
+    // Through a sound server the period is its quantum, not ours: forced, it
+    // ran at 64 frames and logged 13 xruns in 16 s here (PipeWire, asked for
+    // 256), dropouts our ring never sees.  A fixed period is for a hw: card.
+    if let (cpal::BufferSize::Fixed(n), Ok(name)) = (config.buffer_size, device.name()) {
+        if is_sound_server(&name) {
+            log::warn!("--audio-period {n} through \"{name}\": the sound server sets its own period, and forcing one can drop out where this deck cannot see it; name a hw: card for a fixed period");
+        }
+    }
     if let cpal::BufferSize::Fixed(n) = config.buffer_size {
         config.buffer_size = match period_in_range(n, device_period_range(device, &config)) {
             Some(p) => {
@@ -391,6 +408,13 @@ mod device_choice_tests {
         assert_eq!(match_device(&have, "uca202 digital"), Some(0));
     }
 
+    /// A forced period is warned about through a sound server, not on a card.
+    #[test]
+    fn a_sound_server_is_not_a_card() {
+        for n in ["pipewire", "pulse", "default"] { assert!(is_sound_server(n), "{n}"); }
+        for n in ["hw:CARD=XDJ1000MK2,DEV=0", "plughw:CARD=PCH,DEV=0", "front:CARD=CODEC,DEV=0"] { assert!(!is_sound_server(n), "{n}"); }
+    }
+
     /// No match is no device — never a silent fall back to the default
     /// output, which would play the set out of the wrong socket.
     #[test]
@@ -413,7 +437,7 @@ mod device_choice_tests {
         assert_eq!(period_in_range(128, None), None, "no range → the device's default period");
     }
     /// A name that matches nothing is an error naming what there is, so a
-    /// typo is diagnosable.  (On Linux `default_output` then waits for the
+    /// typo is diagnosable.  (On Linux `output` then waits for the
     /// device, as it does for a default one that is not there yet — an
     /// appliance's USB interface may appear after the deck does — and this
     /// message is what the log shows.)

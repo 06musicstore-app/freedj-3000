@@ -1026,6 +1026,19 @@ struct DeckApp {
     keep_awake: bool,
     /// The other player's waveform for the CDJ-3000 screen's waveform meter.
     remote: remotewave::Remote,
+    /// Dual deck (`--deck-b`): the other layer as the stacked strip draws it,
+    /// handed in by [`DualDeck`] before each frame.  When set it replaces the
+    /// Link master's waveform in the WAVEFORM view.
+    local_peer: Option<snapshot::RemoteWaveView>,
+    /// Whether that other layer is playing: its strip scrolls, so draw at
+    /// the full rate even while this deck stands still.
+    peer_playing: bool,
+    /// This deck's waveform as the *other* layer's strip draws it, kept
+    /// until the track, its analysis or its grid changes (see `peer_view`).
+    peer_wave: Option<(PeerWaveKey, Arc<remotewave::WaveData>)>,
+    /// Dual deck: flip the screen to the other layer once this event is
+    /// handled (the dev script's `layer`; TAB is caught before the deck).
+    flip_requested: bool,
     /// Last-seen audio glitch counters, to log only on change.
     prev_underruns: u64,
     prev_drops:     u64,
@@ -1144,7 +1157,7 @@ fn make_snapshot<'a>(
         ip_line:       String::new(),
         link_peers:    String::new(),
         cols_visible:  ZOOM_LEVELS[ZOOM_DEFAULT],
-        local_wave: None, remote_wave: None, peers: Vec::new(), info_player: 0, remote_info: None,
+        local_wave: None, remote_wave: None, layer_peer: false, peers: Vec::new(), info_player: 0, remote_info: None,
         beat_grid,
         beat2_bpm,
         beat2_phase_beats,
@@ -1417,6 +1430,10 @@ impl DeckApp {
             last_input:     Instant::now(),
             keep_awake:     true,
             remote:         remotewave::Remote::default(),
+            local_peer:     None,
+            peer_playing:   false,
+            peer_wave:      None,
+            flip_requested: false,
         }
     }
 
@@ -2693,6 +2710,8 @@ impl DeckApp {
                 A::Shot(p) => self.script_shot = Some(p),
                 A::Stems(g) => { for (i, v) in g.iter().enumerate() { self.audio.stems.set_gain(i, *v); } log::info!("script: stems {g:?}"); }
                 A::DeckView => self.events.push(Event::Ui(UiEvent::DeckView)),
+                // Dual deck: `DualDeck` sees the request after this frame.
+                A::Layer => self.flip_requested = true,
                 A::KeyShift(n) => self.apply(Event::Deck(ControlEvent::KeyShift { semitones: n })),
                 A::Seek(secs) => {
                     let len_s = self.audio.len() as f64 / (self.audio.sample_rate as f64 * self.audio.channels as f64);
@@ -3992,6 +4011,7 @@ impl DeckApp {
             data, bpm, pitch: pos.pitch.max(0.1),
             playhead_s: remote.smooth_playhead(p, pos.playhead_ms as f64 / 1000.0 + run, pos.pitch as f64, st.playing),
             active_loop: st.active_loop.filter(|l| l.end_ms > l.start_ms).map(|l| (l.start_ms / 1000.0, l.end_ms / 1000.0)),
+            label: None,
         });
     }
 
@@ -4372,6 +4392,9 @@ impl DeckApp {
         snap.loading = self.loading.as_deref().or(self.fetching.as_deref());   // in_flight(), field by field
         if let Some(st) = self.follow_view() { follow_overlay(&st, &mut snap); }
         Self::fill_waves(&mut snap, &self.waveform, &self.link, &self.remote, self.browser.db_handle(), &self.egui_ctx, self.screen_mode == ScreenMode::Info);
+        // Dual deck: the other layer, from this process, in place of the
+        // Link master's (the strip is the other deck, master or not).
+        if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = self.stems_view();
         if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
@@ -4545,6 +4568,7 @@ impl DeckApp {
         self.full_rate = self.idle_fps.is_none()
             || self.frame_count < 120
             || self.audio.playing.load(Ordering::Relaxed)
+            || self.peer_playing
             || self.in_flight().is_some()
             || self.transport.preview
             || egui_animating
@@ -4635,6 +4659,9 @@ impl DeckApp {
         snap.loading = self.loading.as_deref().or(self.fetching.as_deref());   // in_flight(), field by field
         if let Some(st) = follow_st { follow_overlay(&st, &mut snap); }
         Self::fill_waves(&mut snap, &self.waveform, &self.link, &self.remote, self.browser.db_handle(), &self.egui_ctx, self.screen_mode == ScreenMode::Info);
+        // Dual deck: the other layer, from this process, in place of the
+        // Link master's (the strip is the other deck, master or not).
+        if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = stems_view;
         if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
@@ -5160,6 +5187,236 @@ impl DeckApp {
     }
 }
 
+/// What [`DeckApp::peer_wave`] is kept under: the track, how much of its
+/// waveform there is (a streaming load grows it), and its grid's tempo and
+/// anchor (a hand adjustment moves the beats).
+type PeerWaveKey = (PathBuf, usize, u64, u64);
+
+/// Dual deck: one layer's half of [`DualDeck`].
+impl DeckApp {
+    /// This deck as the *other* layer's stacked strip draws it: the same
+    /// record a player sends over Link ([`remotewave::WaveData`]), built from
+    /// the analysis this deck already serves, and where it is heard now.
+    /// The waveform blobs are rebuilt only when the track, its waveform or
+    /// its grid changes; the playhead is read fresh every frame.
+    fn peer_view(&mut self) -> Option<snapshot::RemoteWaveView> {
+        let sr = self.audio.sample_rate;
+        let ch = self.audio.channels.max(1) as u64;
+        let frames = self.audio.current().len() as u64 / ch;
+        if self.waveform.columns.is_empty() || frames == 0 || sr == 0 { return None; }
+        let grid = self.beat_grid.as_ref();
+        let key: PeerWaveKey = (self.path.clone(), self.waveform.columns.len(),
+                                grid.map_or(0, |g| g.bpm.to_bits()), grid.map_or(0, |g| g.anchor_sample));
+        let data = match &self.peer_wave {
+            Some((k, d)) if *k == key => Arc::clone(d),
+            _ => {
+                let (_, detail) = opendeck_mediaserver::waveform_blobs(&self.waveform, frames, sr);
+                let (_, bands)  = opendeck_mediaserver::three_band(&self.waveform, frames, sr);
+                let (_, rgb)    = opendeck_mediaserver::rgb_waveforms(&self.waveform, frames, sr);
+                let beats = grid
+                    .map(|g| opendeck_mediaserver::grid_beats(g.anchor_sample, g.bpm, g.downbeat_offset, sr, frames))
+                    .unwrap_or_default().into_iter()
+                    .map(|(beat_in_bar, bpm, time_ms)| opendeck_dbserver::GridBeat { beat_in_bar, bpm, time_ms })
+                    .collect();
+                let d = Arc::new(remotewave::wave_data_local(detail, &bands, &rgb, beats));
+                self.peer_wave = Some((key, Arc::clone(&d)));
+                d
+            }
+        };
+        // Positions are interleaved samples.
+        let heard = self.heard_pos(self.audio.position.load(Ordering::Relaxed), self.audio.in_flight.load(Ordering::Relaxed));
+        let fader = f32::from_bits(self.fader_speed.load(Ordering::Relaxed));
+        Some(snapshot::RemoteWaveView {
+            data,
+            bpm: grid.map_or(0.0, |g| g.bpm as f32),
+            playhead_s: heard.max(0.0) / (sr as f64 * ch as f64),
+            // The fader's tempo, as a player's position packets carry it: a
+            // jog nudge moves the playhead, not the strip's scale.
+            pitch: fader.abs().max(0.1),
+            active_loop: None,
+            label: None,
+        })
+    }
+
+    /// The track's name as the header shows it: the tagged title, else the
+    /// file name.
+    fn shown_title(&self) -> String {
+        if self.path.as_os_str().is_empty() { return "NO TRACK".into(); }
+        self.track_tags.title.clone()
+            .unwrap_or_else(|| self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The frame's deck work for the layer behind the screen: what came in
+    /// on its event channel, a load in progress, DVS.  Nothing is drawn; its
+    /// audio plays on its own threads either way.
+    fn background_tick(&mut self) {
+        self.apply_queued();
+        self.poll_fetch();
+        self.dvs_tick();
+    }
+
+    /// Take the screen from the other layer ([`DualDeck::flip`]).  The screen
+    /// is one unit and moves whole: the window with its egui input state,
+    /// the renderer, the egui context, and the faceplate sprites baked in
+    /// it.  They must stay together: an egui context numbers its textures
+    /// from 0, and the renderer knows them by those numbers, so a deck
+    /// drawing with its own context into the other's renderer painted its
+    /// cover art where the jog's sprite was; and egui-winit's clock restarts
+    /// with a new input state, which egui asserts against.  The context's
+    /// memory (the meter slot's view, scroll positions) is the screen's, so
+    /// going with it is right.  Then this deck's track goes into the
+    /// renderer.  False, and nothing moved, when `from` has no window.
+    fn take_screen(&mut self, from: &mut DeckApp) -> bool {
+        if !matches!(from.host, Some(Host::Winit { .. })) { return false }
+        self.host = from.host.take();
+        self.renderer = from.renderer.take();
+        std::mem::swap(&mut self.egui_ctx, &mut from.egui_ctx);
+        std::mem::swap(&mut self.chrome, &mut from.chrome);
+        // The dev script stands in for the person at the controls: it goes
+        // where the screen goes.
+        std::mem::swap(&mut self.script, &mut from.script);
+        self.refresh_interval = from.refresh_interval;
+        if let (Some(r), Some(Host::Winit { window, .. })) = (&mut self.renderer, &self.host) {
+            let sz = window_px(window);
+            if sz.width > 0 && sz.height > 0 { r.resize(sz.width, sz.height); }
+            r.set_waveform(&self.waveform);
+            // The other deck's stem mix, if it had one, is not ours.
+            r.set_detail(None);
+        }
+        self.stem_wave_key = None;
+        self.apply_wave_color();
+        // Not drawn while behind: start the playhead where it is heard, not
+        // where it was last drawn (the smoothing would glide across).
+        self.smoothed_pos = self.heard_pos(self.audio.position.load(Ordering::Relaxed), self.audio.in_flight.load(Ordering::Relaxed));
+        self.last_render = Instant::now();
+        self.request_redraw();
+        true
+    }
+}
+
+/// Two decks behind one screen (`--deck-b`): a dual-layer deck.  Each layer
+/// is a whole deck — its own track, audio (and sound card, `--audio-device-b`),
+/// transport and Link player — and one at a time owns the window: its
+/// waveform is the main one and the screen's controls and the jog drive it.
+/// The other plays on behind and is drawn in the WAVEFORM view's stacked
+/// strip, from this process (no network).  TAB flips: the screen moves to the
+/// other layer, which becomes the main waveform, and the one that had it
+/// goes to the strip.  Neither deck stops or skips.
+///
+/// No mixer: the layers go out as two decks do (their own outputs, or summed
+/// by the sound server when they share one), never through a crossfader.
+struct DualDeck {
+    decks:  [DeckApp; 2],
+    /// Which layer has the screen.
+    active: usize,
+}
+
+impl DualDeck {
+    fn new(a: DeckApp, b: DeckApp) -> DualDeck { DualDeck { decks: [a, b], active: 0 } }
+
+    /// (the layer with the screen, the one behind it)
+    fn layers(&mut self) -> (&mut DeckApp, &mut DeckApp) {
+        let [a, b] = &mut self.decks;
+        if self.active == 0 { (a, b) } else { (b, a) }
+    }
+
+    /// Move the screen to the other layer.
+    fn flip(&mut self) {
+        let (front, back) = self.layers();
+        if !back.take_screen(front) { return; }
+        // The layer now behind stops drawing the one now in front.
+        front.local_peer = None;
+        front.peer_playing = false;
+        self.active = 1 - self.active;
+        self.show_layer();
+        log::info!("dual deck: deck {} has the screen (Link player {})", self.layer_name(), self.decks[self.active].link.player());
+    }
+
+    /// A or B: the layer that has the screen.
+    fn layer_name(&self) -> char { if self.active == 0 { 'A' } else { 'B' } }
+
+    /// Name the layer in front in the window's title.
+    fn show_layer(&self) {
+        if let Some(Host::Winit { window, .. }) = &self.decks[self.active].host {
+            window.set_title(&format!("freedj-3000 — deck {}", self.layer_name()));
+        }
+    }
+
+    /// The layer in front asked for the flip (the dev script's `layer`).
+    fn flip_if_asked(&mut self) {
+        let a = self.active;
+        if std::mem::take(&mut self.decks[a].flip_requested) { self.flip(); }
+    }
+
+    /// Hand the layer in front the one behind, for this frame's strip.
+    fn feed_peer(&mut self) {
+        let behind = if self.active == 0 { 'B' } else { 'A' };
+        let (front, back) = self.layers();
+        let mut view = back.peer_view();
+        if let Some(v) = &mut view {
+            // Its tempo as heard: the track's BPM at its fader.
+            let bpm = v.bpm * v.pitch;
+            v.label = Some(if bpm > 0.0 { format!("{behind}  {} · {bpm:.1}", back.shown_title()) } else { format!("{behind}  {}", back.shown_title()) });
+        }
+        let playing = back.audio.playing.load(Ordering::Relaxed);
+        front.local_peer = view;
+        front.peer_playing = playing;
+    }
+}
+
+/// Is this a TAB press (not a repeat)?  The dual deck's flip.
+fn is_flip_key(event: &WindowEvent) -> bool {
+    matches!(event, WindowEvent::KeyboardInput {
+        event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::Tab), state: ElementState::Pressed, repeat: false, .. }, ..
+    })
+}
+
+impl ApplicationHandler for DualDeck {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let a = self.active;
+        self.decks[a].resumed(event_loop);
+        self.show_layer();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId, event: WindowEvent) {
+        if is_flip_key(&event) { self.flip(); return; }
+        if matches!(event, WindowEvent::RedrawRequested) { self.feed_peer(); }
+        let a = self.active;
+        self.decks[a].window_event(event_loop, id, event);
+        self.flip_if_asked();
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let a = self.active;
+        self.decks[1 - a].background_tick();
+        self.decks[a].about_to_wait(event_loop);
+        self.flip_if_asked();
+        // The layer behind has no window to wake the loop for it: see to it
+        // at least every 50 ms, whatever pace the one in front set.
+        let soon = Instant::now() + Duration::from_millis(50);
+        match event_loop.control_flow() {
+            ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(soon)),
+            ControlFlow::WaitUntil(t) if t > soon => event_loop.set_control_flow(ControlFlow::WaitUntil(soon)),
+            _ => {}
+        }
+    }
+}
+
+/// Run two decks as one dual-layer deck ([`DualDeck`]).  `autoplay`: start
+/// layer A playing, which happens here, after both are built.
+fn run_dual(a: Config, b: Config, autoplay: bool) -> Result<()> {
+    let mut deck_a = build(a, Platform::native())?;
+    let mut deck_b = build(b, Platform::native())?;
+    // One OPENDECK_SCRIPT, run by whichever layer has the screen.
+    deck_b.script = None;
+    if autoplay && !deck_a.audio.current().is_empty() { deck_a.lock_in_play(); }
+    let event_loop = os::event_loop(false)?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut dual = DualDeck::new(deck_a, deck_b);
+    event_loop.run_app(&mut dual).context("event loop error")?;
+    Ok(())
+}
+
 impl ApplicationHandler for DeckApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.host.is_some() {
@@ -5536,6 +5793,10 @@ pub struct Config {
     /// FOLLOW: mirror this Link player instead of playing (`--follow N`,
     /// OPENDECK_FOLLOW, or a plugin's saved `follow`).  Receive-only.
     pub follow:       Option<u8>,
+    /// This deck's sound card, by part of its name: a dual deck's second
+    /// layer (`--audio-device-b`).  `None` = `--audio-device` /
+    /// OPENDECK_AUDIO_DEVICE, else the host's default output.
+    pub audio_device: Option<String>,
 }
 
 /// What a deck inside a plugin host shares with the plugin.
@@ -5599,6 +5860,10 @@ pub fn desktop_main() -> Result<()> {
     // `--deck` then tags what it learns.
     let mut midi_learn = false;
     let mut deck_tag: Option<surface::config::Deck> = None;
+    // Dual deck: a second layer behind the same screen (TAB flips).
+    let mut deck_b: Option<PathBuf> = None;
+    let mut audio_b: Option<String> = None;
+    let mut player_b: Option<u8> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--player" => player = Some(args.next().and_then(|v| v.parse().ok()).context("--player needs a number 1-6 (5-6 only on an all-CDJ-3000 network)")?),
@@ -5615,6 +5880,9 @@ pub fn desktop_main() -> Result<()> {
             "--list-audio-devices" => return audio_cpal::print_devices(),
             "--audio-device" => std::env::set_var("OPENDECK_AUDIO_DEVICE",
                 args.next().context("--audio-device needs part of a device's name (--list-audio-devices shows them)")?),
+            "--deck-b" => deck_b = Some(args.next().context("--deck-b needs the track for the second layer")?.into()),
+            "--audio-device-b" => audio_b = Some(args.next().context("--audio-device-b needs part of a device's name (--list-audio-devices shows them)")?),
+            "--player-b" => player_b = Some(args.next().and_then(|v| v.parse().ok()).filter(|n| (1..=6).contains(n)).context("--player-b needs a number 1-6")?),
             "--audio-period" => {
                 let n: u32 = args.next().and_then(|v| v.parse().ok()).filter(|&n| n > 0)
                     .context("--audio-period needs a period in frames, e.g. 128")?;
@@ -5641,7 +5909,21 @@ pub fn desktop_main() -> Result<()> {
     // Dev: OPENDECK_AUTOPLAY=0 boots paused at the cue, as the iOS app does.
     let autoplay = std::env::var("OPENDECK_AUTOPLAY").map(|v| v != "0").unwrap_or(true);
     let browse_root = music_dir(path.is_none());
-    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow })
+    if let Some(b) = deck_b {
+        if !b.exists() { bail!("file not found: {}", b.display()); }
+        // Layer B's Link number: as given, else the one after A's (so the two
+        // never claim the same number from one address), else AUTO.
+        let player_b = player_b.or(player.map(|p| p % 4 + 1));
+        // Layer A starts playing only once B is built: B's decode and analysis
+        // starved A's audio thread for 25-38 ms at every start otherwise.
+        let a = Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root: browse_root.clone(),
+                         autoplay: false, controllers, host: None, follow, audio_device: None };
+        // Layer B starts paused at its cue, so the two don't start together.
+        let b = Config { track: Some(b), player: player_b, default_player: 2, deck_channel: 1, link_send, browse_root,
+                         autoplay: false, controllers: None, host: None, follow: None, audio_device: audio_b };
+        return run_dual(a, b, autoplay);
+    }
+    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None })
 }
 
 /// The Link player number to claim (0 = AUTO): the one given, else MENU's,
@@ -5783,7 +6065,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
         }
         (None, None) => match network_output() {
             Some(o) => o?,
-            None => audio_cpal::default_output()?,
+            None => audio_cpal::output(cfg.audio_device.clone().or_else(audio_cpal::wanted_device))?,
         },
     };
     if track.is_none() { log::info!("no track given — booting to an empty deck (browse + LOAD to play)"); }
@@ -6151,6 +6433,78 @@ fn run_loop(mut app: DeckApp, host: bool) -> Result<()> {
     event_loop.run_app(&mut app).context("event loop error")?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod dual_deck_tests {
+    use super::deck_harness::*;
+    use super::*;
+
+    /// A harness deck with a real waveform of its click track (the harness
+    /// leaves it empty), as a loaded track has.
+    fn deck_with_wave(secs: f64) -> DeckApp {
+        let mut d = deck(secs);
+        let mut b = WaveformBuilder::new(SR);
+        b.push(&track(secs));
+        d.waveform = b.finish();
+        d
+    }
+
+    /// The layer behind is drawn from what this process already knows: 150
+    /// detail entries a second (as a player serves them), its grid's beats
+    /// and tempo, and its playhead where it is heard.  The blobs are built
+    /// once per track and grid, and the playhead is fresh every frame.
+    #[test]
+    fn the_layer_behind_gives_its_waveform_and_where_it_is_heard() {
+        let mut d = deck_with_wave(8.0);
+        let v = d.peer_view().expect("a loaded track has a view");
+        let n = v.data.bytes.len();
+        assert!((1150..=1250).contains(&n), "150 entries a second for 8 s, got {n}");
+        assert_eq!(v.bpm, 120.0, "the grid's tempo, unpitched");
+        assert!(v.data.beats.len() >= 15, "its beats: {}", v.data.beats.len());
+        assert!(v.playhead_s < 0.1, "paused at the start: {}", v.playhead_s);
+
+        d.send(ControlEvent::PlayPause);
+        d.run(1.0);
+        let w = d.peer_view().unwrap();
+        assert!(Arc::ptr_eq(&v.data, &w.data), "same track, same grid: the blobs are not rebuilt");
+        assert!(w.playhead_s > 0.6 && w.playhead_s < 1.4, "playing: heard at {:.2} s", w.playhead_s);
+
+        d.beat_grid = Some(BeatGrid::new_constant(0, 125.0));
+        let x = d.peer_view().unwrap();
+        assert!(!Arc::ptr_eq(&w.data, &x.data), "a new grid rebuilds the beats");
+        assert_eq!(x.bpm, 125.0);
+    }
+
+    /// An empty deck has nothing to show behind the other.
+    #[test]
+    fn an_empty_layer_has_no_view() {
+        assert!(deck(2.0).peer_view().is_none(), "no waveform yet");
+    }
+
+    /// The layer in front names the one behind on the strip, by its letter,
+    /// title and tempo, and draws at the full rate while it plays.
+    #[test]
+    fn the_strip_names_the_layer_behind() {
+        let mut dual = DualDeck::new(deck_with_wave(4.0), deck_with_wave(4.0));
+        dual.feed_peer();
+        let label = dual.decks[0].local_peer.as_ref().and_then(|v| v.label.clone()).expect("A sees B");
+        assert!(label.starts_with("B  "), "{label}");
+        assert!(label.ends_with("· 120.0"), "{label}");
+        assert!(!dual.decks[0].peer_playing, "B is paused");
+        assert!(dual.decks[1].local_peer.is_none(), "B, behind, is given nothing to draw");
+    }
+
+    /// With no window to hand over (nothing drawn yet), a flip changes
+    /// nothing: the controls stay on the layer that has them.
+    #[test]
+    fn a_flip_without_a_window_keeps_the_layers_as_they_are() {
+        let mut dual = DualDeck::new(deck_with_wave(2.0), deck_with_wave(2.0));
+        dual.decks[0].flip_requested = true;
+        dual.flip_if_asked();
+        assert_eq!(dual.active, 0);
+        assert!(!dual.decks[0].flip_requested, "the request is used up");
+    }
 }
 
 #[cfg(test)]
@@ -6797,7 +7151,7 @@ pub extern "C" fn freedj_ios_main() {
         Some(t) => log::info!("track: {}", t.display()),
         None => log::info!("no audio in Documents — booting to an empty deck; add tracks via the Files app"),
     }
-    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None }) {
+    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None, audio_device: None }) {
         log::error!("freedj_ios_main: {e:#}");
     }
 }

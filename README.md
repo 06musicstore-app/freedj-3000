@@ -531,6 +531,20 @@ CDJ-2000 (before the nexus) names no beat at all, so its mirror shows the
 track and PLAY but cannot place the playhead; a CDJ-1000 is not on Link.
 Link carries no audio: the real deck's sound goes by cable.
 
+**🧪 Dual deck (two layers behind one screen).** `opendeck a.mp3 --deck-b b.mp3`
+runs two whole decks in one window: each has its own track, transport and
+audio, and is its own Link player. One layer at a time has the screen: its
+waveform is the main one and the screen's controls and jog drive it. The other
+plays on behind and is drawn in the CDJ-3000 WAVEFORM view's stacked strip,
+named by its letter, title and tempo (`B  Second Track · 125.0`). **TAB**
+flips: the other layer comes to the front, and neither stops or skips. Layer B
+starts paused at its cue. `--audio-device-b <name>` sends B to its own sound
+card (two outputs into a mixer); without it both share `--audio-device`. No
+crossfader: the layers go out as two decks do. Not yet: MIDI controllers drive
+layer A only, and Link reaches both layers by broadcast but a peer's unicast
+(status, a master handoff) only one, until the layers share one Link stack;
+see [design/dual-deck.md](docs/design/dual-deck.md).
+
 `OPENDECK_LINK_IFACE=<iface>` pins Link to one network interface, for example
 a private bridge to an emulated deck, or `lo` to share the machine with
 [Deckbench](docs/testing/deckbench.md).

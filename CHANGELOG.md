@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Dual deck** (experimental): `opendeck a.mp3 --deck-b b.mp3` puts two
+  whole decks behind one screen. The layer with the screen has the main
+  waveform, and the screen's controls and jog drive it; the other plays on and
+  is drawn in the CDJ-3000 WAVEFORM view's stacked strip, from this process
+  (no network), labelled with its letter, title and tempo. **TAB** flips, with
+  neither layer stopping or skipping. Each layer is its own Link player;
+  `--audio-device-b` sends layer B to its own sound card. Layer B starts
+  paused at its cue, and layer A starts playing only once both are built (B's
+  analysis starved A's audio for 25–38 ms at every start otherwise). Not yet:
+  MIDI controllers stay on layer A, and a Link peer's unicast reaches only one
+  layer. Design and open items: `docs/design/dual-deck.md`.
+- Dev script action `layer`: flip a dual deck's screen; the script moves with
+  it.
+- `--audio-period` through a sound server (PipeWire, pulse, `default`) now
+  warns: the server sets its own period, and a forced 256 ran at 64 frames
+  with 13 xruns in 16 s that the deck's own underrun counter never sees. A
+  fixed period is for a `hw:` card.
 - **Choose the sound card, and its period.** `--audio-device <part of its
   name>` plays to a named output instead of whatever the host hands back (an
   exact name wins over a longer one that contains it; case does not matter),
