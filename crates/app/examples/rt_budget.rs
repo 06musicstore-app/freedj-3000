@@ -17,7 +17,7 @@ use opendeck_decode::SymphoniaDecoder;
 use opendeck_timestretch::{Engine, Stretcher};
 use opendeck_types::{Decoder, PipelineStage};
 use std::path::Path;
-use std::time::Instant;
+use opendeck_types::time::Instant;
 
 /// CPU time of this process (all threads) and of the calling thread, seconds.
 fn cpu() -> (f64, f64) {
