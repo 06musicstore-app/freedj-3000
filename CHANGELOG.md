@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **R36 handhelds** (RK3326: R36S, R36 Ultra and kin; not yet run on one):
+  `deploy/pi/cross/build.sh r36` cross-builds against glibc 2.31 for ArkOS-era
+  images, and `deploy/r36/package.sh` makes a PortMaster port (SDL renderer
+  on KMSDRM, fullscreen, WSOLA). The pad drives the deck: each button is the
+  desktop key that does the same thing (A = CUE, B = PLAY, D-pad = tempo or
+  the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
+  table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
+  `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
 - **Dual deck** (experimental): `opendeck a.mp3 --deck-b b.mp3` puts two
   whole decks behind one screen. The layer with the screen has the main
   waveform, and the screen's controls and jog drive it; the other plays on and

@@ -213,6 +213,10 @@ on, no audio dropouts in any run):
 | Straight to the screen (KMSDRM, no desktop) | **50 fps**, 20 ms a frame | 21 fps, 47 ms a frame |
 | Under the desktop (labwc) | 18 fps | 11 fps |
 
+**R36 handhelds** (RK3326, experimental). The R36S / R36 Ultra family gets a
+build for their older system images and a PortMaster port, with the pad as
+the deck's controls: `deploy/r36/README.md`. Not yet run on a device.
+
 On a Zero W, run it without the desktop and with `OPENDECK_SKIN=xdj`.
 Bring-up, build and the gaps to expect are in
 **`docs/reference/raspberry-pi.md`**. Measurements are in
