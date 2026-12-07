@@ -11,9 +11,22 @@ the `pipewire` group.  Install this once (the user is in `audio` already):
 sudo cp deploy/pi/rt-audio/99-opendeck-audio.conf /etc/security/limits.d/
 # then log out and back in (or reboot) so the new limits apply
 ulimit -r     # should print 80
+ulimit -l     # should print unlimited
 ```
 
 The log says which it got: `audio-proc: SCHED_FIFO priority 20` or
 `real-time priority not permitted`.  `OPENDECK_RT=0` leaves priorities alone;
 `OPENDECK_RING_MS=200` decodes further ahead instead (the ring is flushed on
 every seek, so a longer one does not delay CUE).
+
+## Locked memory
+
+The same file raises `memlock`, which is the other half: OpenDeck calls
+`mlockall(MCL_CURRENT | MCL_FUTURE)` at start so no page in the playback path
+— the decoded track included — can be paged out.  A page fault is a
+multi-millisecond stall, and it is the one glitch real-time priority cannot
+prevent, because a SCHED_FIFO thread blocks on a fault like any other.
+
+The log says `memory locked resident (mlockall)` or `memory not locked (…)`;
+without the limit it carries on unlocked.  `OPENDECK_MLOCK=0` opts out, which
+is the right setting on a desktop that is not a deck.

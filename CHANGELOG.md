@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Choose the sound card, and its period.** `--audio-device <part of its
+  name>` plays to a named output instead of whatever the host hands back (an
+  exact name wins over a longer one that contains it; case does not matter),
+  `--audio-period <frames>` asks for a fixed period, clamped to what the
+  device reports rather than failing the stream, and `--list-audio-devices`
+  prints the outputs with their rates, formats and period ranges.
+  `OPENDECK_AUDIO_DEVICE` / `OPENDECK_AUDIO_PERIOD` do the same. Every path
+  that opens a device — first open, the rebuild after an ALSA failure, and the
+  wait-for-a-device loop — asks for the same one, so an appliance whose USB
+  interface appears after the deck does still lands on *that* interface. With
+  neither flag, nothing changes: the host's default device, at its default
+  period. A name that matches nothing is an error listing what there is, never
+  a quiet fall back to the default output.
+- **Memory locked resident** (`mlockall(MCL_CURRENT | MCL_FUTURE)`) at start,
+  so no page in the playback path — the decoded track included — can be paged
+  out. A page fault is a multi-millisecond stall, and the one glitch real-time
+  priority cannot prevent, because a SCHED_FIFO thread blocks on a fault like
+  any other. Needs the memlock limit `deploy/pi/rt-audio` already installs;
+  without it the log says so and the deck plays on unlocked. `OPENDECK_MLOCK=0`
+  opts out.
+
+### Fixed
+- `docs/design/rt-audio-isolation.md` said "nothing here is implemented yet"
+  long after the xrun counter, `SCHED_FIFO` and the ring-sizing work had
+  landed. It now carries a state table per layer, so the remaining work (CPU
+  affinity, and the producer's allocation audit) is what it points at.
+
 ## [0.3.42] — 2026-12-06
 
 ### Added

@@ -5572,6 +5572,10 @@ fn init_logging() {
 
 pub fn desktop_main() -> Result<()> {
     init_logging();
+    // Before anything large is allocated, so MCL_FUTURE covers the decoded
+    // track: a page fault in the audio path is a click RT priority cannot
+    // prevent.  No-op without the memlock limit; OPENDECK_MLOCK=0 opts out.
+    audio::try_mlock();
 
     // Args: <file> [--player N].  OPENDECK_PLAYER also works.
     let mut args = std::env::args().skip(1);
@@ -5605,6 +5609,17 @@ pub fn desktop_main() -> Result<()> {
             },
             "--midi-learn" => midi_learn = true,
             "--version" | "-V" => { println!("opendeck {}", screen::APP_VERSION); return Ok(()); }
+            // Which sound card, at what period: a deck plays to a named
+            // interface, not to whatever the host hands back (on the Pi that
+            // was once a device that did not route through PipeWire at all).
+            "--list-audio-devices" => return audio_cpal::print_devices(),
+            "--audio-device" => std::env::set_var("OPENDECK_AUDIO_DEVICE",
+                args.next().context("--audio-device needs part of a device's name (--list-audio-devices shows them)")?),
+            "--audio-period" => {
+                let n: u32 = args.next().and_then(|v| v.parse().ok()).filter(|&n| n > 0)
+                    .context("--audio-period needs a period in frames, e.g. 128")?;
+                std::env::set_var("OPENDECK_AUDIO_PERIOD", n.to_string());
+            }
             "--link-send" => link_send = true,
             "--link-receive-only" => link_send = false,
             "--follow" => follow = Some(args.next().and_then(|v| v.parse().ok()).filter(|n| (1..=6).contains(n)).context("--follow needs the Link player number (1-6) to mirror")?),

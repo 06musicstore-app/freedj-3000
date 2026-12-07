@@ -7,6 +7,25 @@
 //! a lock only the live callback ever takes (uncontended, try_lock, never
 //! blocks the RT path) so the next stream's callback picks it up where the
 //! dead one left off.  Elsewhere the stream is simply kept.
+//!
+//! **Which device, at what period.**  The default output is whatever the host
+//! hands back, which on the Pi once opened a device that did not route through
+//! PipeWire and played nothing at all.  A deck wants a named interface at a
+//! known period instead:
+//!
+//! - `--audio-device <name>` / `OPENDECK_AUDIO_DEVICE` — the first output
+//!   device whose name contains that text (case-insensitive; an exact match
+//!   wins).  With no match the error lists what there is; on Linux a named
+//!   device that is not plugged in yet is waited for, like the default one.
+//! - `--audio-period <frames>` / `OPENDECK_AUDIO_PERIOD` — a fixed period,
+//!   clamped to what the device supports, instead of cpal's default.  Latency
+//!   is this period plus the ring's fill target, so a USB interface at 128
+//!   frames is the low-latency case and HDMI's 1 024+ is not.
+//! - `--list-audio-devices` — print the outputs and their default configs.
+//!
+//! Both are read once, here, so every path that opens a device (first open,
+//! the supervisor's rebuild, and the wait-for-a-device loop) asks for the
+//! same one.  See `docs/design/rt-audio-isolation.md`.
 
 use crate::audio::try_realtime;
 use crate::audio_out::{AudioOut, Format, RenderSource, Running};
@@ -14,27 +33,94 @@ use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
-/// The system's default output device, at its default config.
+/// The chosen output device (the host's default unless one was named), at
+/// its default config.
 pub struct CpalOut {
     device: cpal::Device,
     config: cpal::SupportedStreamConfig,
 }
 
-/// The default output device.  A deck that boots without its sound
+/// The output device to play to.  A deck that boots without its sound
 /// interface (a USB card not plugged in, or dropped in a supply dip) still
 /// comes up on Linux (the Pi appliance): silent, and on the interface as
 /// soon as it appears.  Elsewhere a missing device is an error.
 pub fn default_output() -> Result<Box<dyn AudioOut>> {
-    match default_device() {
-        Ok((device, config)) => Ok(Box::new(CpalOut { device, config })),
+    let want = wanted_device();
+    match open_device(want.as_deref()) {
+        Ok((device, config)) => {
+            log::info!(
+                "audio output: {} — {} Hz, {} ch{}",
+                device.name().unwrap_or_else(|_| "?".into()),
+                config.sample_rate().0,
+                config.channels(),
+                match wanted_period() { Some(n) => format!(", asking for {n}-frame periods"), None => String::new() },
+            );
+            Ok(Box::new(CpalOut { device, config }))
+        }
+        // A named device is waited for exactly as the default one is: on an
+        // appliance the USB interface may come up after the deck does.
         #[cfg(target_os = "linux")]
         Err(e) => {
             log::warn!("no audio output ({e:#}): starting silent, waiting for a device");
-            Ok(Box::new(Waiting))
+            Ok(Box::new(Waiting { want }))
         }
         #[cfg(not(target_os = "linux"))]
         Err(e) => Err(e),
     }
+}
+
+/// `OPENDECK_AUDIO_DEVICE`, if it names anything.
+fn wanted_device() -> Option<String> {
+    std::env::var("OPENDECK_AUDIO_DEVICE").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// `OPENDECK_AUDIO_PERIOD` in frames, if it is a usable number.
+fn wanted_period() -> Option<u32> {
+    std::env::var("OPENDECK_AUDIO_PERIOD").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| n > 0)
+}
+
+/// Index of the device to use out of `names`: an exact match (ignoring case)
+/// if there is one, else the first that contains `query`.  Exact first so a
+/// device whose name is a prefix of another's ("UCA202" beside
+/// "UCA202 Digital") can still be picked precisely.
+pub(crate) fn match_device(names: &[String], query: &str) -> Option<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() { return None; }
+    names.iter().position(|n| n.to_lowercase() == q)
+        .or_else(|| names.iter().position(|n| n.to_lowercase().contains(&q)))
+}
+
+/// The fixed period to ask the device for: `want` brought inside the range
+/// the device supports, or `None` when it reports no range (then cpal's
+/// default period is used, since a size it rejects fails the whole stream).
+pub(crate) fn period_in_range(want: u32, range: Option<(u32, u32)>) -> Option<u32> {
+    range.map(|(min, max)| want.clamp(min, max.max(min)))
+}
+
+/// Print the output devices, for `--list-audio-devices`.
+pub fn print_devices() -> Result<()> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.name().ok());
+    println!("Output devices on {}:", host.id().name());
+    let mut any = false;
+    for d in host.output_devices().context("cannot list the output devices")? {
+        any = true;
+        let name = d.name().unwrap_or_else(|_| "?".into());
+        let mark = if Some(&name) == default.as_ref() { "  (default)" } else { "" };
+        match d.default_output_config() {
+            Ok(c) => {
+                let period = match c.buffer_size() {
+                    cpal::SupportedBufferSize::Range { min, max } => format!("periods {min}..{max} frames"),
+                    cpal::SupportedBufferSize::Unknown => "period not reported".into(),
+                };
+                println!("  {name}{mark}\n      {} Hz, {} ch, {:?}, {period}", c.sample_rate().0, c.channels(), c.sample_format());
+            }
+            Err(e) => println!("  {name}{mark}\n      no default config ({e})"),
+        }
+    }
+    if !any { println!("  (none)"); }
+    println!("\nPlay to one with  --audio-device <part of its name>  [--audio-period <frames>]");
+    Ok(())
 }
 
 impl AudioOut for CpalOut {
@@ -73,10 +159,17 @@ fn start_device(device: cpal::Device, config: cpal::StreamConfig, src: RenderSou
 }
 
 /// No device at start (Linux): keep time at real time, silently (the deck
-/// plays, its playhead moves), and look for the default device every 2 s;
-/// once it opens, it is supervised like any other.
+/// plays, its playhead moves), and look for the device every 2 s; once it
+/// opens, it is supervised like any other.  `want` is the named device, so
+/// the loop waits for *that* interface rather than taking whatever appears.
 #[cfg(target_os = "linux")]
-pub struct Waiting;
+pub struct Waiting { pub want: Option<String> }
+
+#[cfg(target_os = "linux")]
+impl Waiting {
+    /// Wait for whatever the host's default is (tests, and the plain case).
+    pub fn any() -> Waiting { Waiting { want: None } }
+}
 
 #[cfg(target_os = "linux")]
 impl AudioOut for Waiting {
@@ -91,6 +184,7 @@ impl AudioOut for Waiting {
         let sd = Arc::clone(&stop);
         let format = src.format();
         let config = stream_config(format);
+        let want = self.want;
         std::thread::Builder::new().name("audio-dev".into()).spawn(move || {
             let failed = Arc::new(AtomicBool::new(false));
             let mut fill = src.render();
@@ -100,7 +194,7 @@ impl AudioOut for Waiting {
             loop {
                 if sd.load(Ordering::Relaxed) { return; }
                 if n % 200 == 0 && n > 0 {
-                    if let Some((dev, st)) = default_device().ok()
+                    if let Some((dev, st)) = open_device(want.as_deref()).ok()
                         .and_then(|(d, _)| build_stream(&d, &config, &src, &failed).ok().map(|st| (d, st))) {
                         log::info!("audio output appeared ({}): playing to it",
                                    dev.name().unwrap_or_else(|_| "?".into()));
@@ -123,15 +217,49 @@ fn stream_config(f: Format) -> cpal::StreamConfig {
     cpal::StreamConfig {
         channels:    f.channels as u16,
         sample_rate: cpal::SampleRate(f.sample_rate),
-        buffer_size: cpal::BufferSize::Default,
+        // Clamped against the device in `build_stream`, which has the device.
+        buffer_size: match wanted_period() {
+            Some(n) => cpal::BufferSize::Fixed(n),
+            None    => cpal::BufferSize::Default,
+        },
     }
 }
 
-/// The default output device and its default config.
-fn default_device() -> Result<(cpal::Device, cpal::SupportedStreamConfig)> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .context("no output audio device found")?;
+/// The buffer-size range the device reports for this rate and channel count,
+/// if it reports one.
+fn device_period_range(device: &cpal::Device, config: &cpal::StreamConfig) -> Option<(u32, u32)> {
+    device.supported_output_configs().ok()?.find_map(|c| {
+        (c.channels() == config.channels
+            && c.min_sample_rate() <= config.sample_rate
+            && config.sample_rate <= c.max_sample_rate())
+            .then(|| match c.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                cpal::SupportedBufferSize::Unknown => None,
+            })
+            .flatten()
+    })
+}
+
+/// The output device named by `want` (or the host's default) and its default
+/// config.  An unmatched name is an error that lists what there is, never a
+/// silent fall back to the default device: playing a set out of the wrong
+/// output is worse than not starting.
+fn open_device(want: Option<&str>) -> Result<(cpal::Device, cpal::SupportedStreamConfig)> {
+    let host = cpal::default_host();
+    let device = match want {
+        None => host.default_output_device().context("no output audio device found")?,
+        Some(q) => {
+            let devices: Vec<cpal::Device> =
+                host.output_devices().context("cannot list the output devices")?.collect();
+            let names: Vec<String> =
+                devices.iter().map(|d| d.name().unwrap_or_else(|_| "?".into())).collect();
+            let i = match_device(&names, q).with_context(|| {
+                let have = if names.is_empty() { "(none)".to_string() } else { names.join(", ") };
+                format!("no output device matching {q:?} — available: {have}")
+            })?;
+            devices.into_iter().nth(i).expect("an index from the list it was found in")
+        }
+    };
     let supported = device
         .default_output_config()
         .context("failed to get default output config")?;
@@ -168,12 +296,28 @@ fn supervise(device: cpal::Device, config: cpal::StreamConfig, src: RenderSource
 }
 
 fn build_stream(device: &cpal::Device, config: &cpal::StreamConfig, src: &RenderSource, failed: &Arc<AtomicBool>) -> Result<cpal::Stream> {
+    // A fixed period the device cannot take fails the stream outright, and on
+    // Linux the supervisor would then rebuild it for ever.  Bring it inside
+    // the device's range, or give up on it and take the device's own.
+    let mut config = config.clone();
+    if let cpal::BufferSize::Fixed(n) = config.buffer_size {
+        config.buffer_size = match period_in_range(n, device_period_range(device, &config)) {
+            Some(p) => {
+                if p != n { log::warn!("audio period {n} frames is outside what the device takes: using {p}"); }
+                cpal::BufferSize::Fixed(p)
+            }
+            None => {
+                log::warn!("the device reports no period range: using its default period, not {n} frames");
+                cpal::BufferSize::Default
+            }
+        };
+    }
     let failed = Arc::clone(failed);
     let mut fill = src.render();
     let mut rt_asked = false;
     let stream = device
         .build_output_stream::<f32, _, _>(
-            config,
+            &config,
             move |out: &mut [f32], _info| {
                 // The device thread is cpal's; ask for RT priority from inside
                 // it, once (a syscall, no allocation).
@@ -207,7 +351,7 @@ mod no_device_tests {
     #[test]
     fn starts_silent_without_a_device_and_keeps_time() {
         let sr = 44_100;
-        let h = AudioHandle::open(Box::new(Waiting), None).unwrap();
+        let h = AudioHandle::open(Box::new(Waiting::any()), None).unwrap();
         h.load_samples(Arc::new(vec![0.1f32; sr as usize * 2 * 4]), sr, 2).unwrap();   // 4 s stereo
         h.set_playing(true);
         std::thread::sleep(Duration::from_millis(300));
@@ -219,5 +363,67 @@ mod no_device_tests {
         // (44 100 samples); allow the ring's slack either way.
         let d = p2 - p1;
         assert!(d > 10_000 && d < 60_000, "advanced {d} in 0.5 s");
+    }
+}
+
+#[cfg(test)]
+mod device_choice_tests {
+    use super::*;
+
+    fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+    /// `--audio-device uca` finds the UCA202 wherever the host lists it, so a
+    /// deck can name its interface without typing ALSA's full name.
+    #[test]
+    fn a_substring_names_the_interface() {
+        let have = names(&["default", "sysdefault:CARD=HDMI", "front:CARD=CODEC,DEV=0 USB Audio UCA202"]);
+        assert_eq!(match_device(&have, "uca"), Some(2));
+        assert_eq!(match_device(&have, "UCA202"), Some(2), "case does not matter");
+        assert_eq!(match_device(&have, "hdmi"), Some(1));
+    }
+
+    /// An exact name wins over a longer one that merely contains it: picking
+    /// "UCA202" must not land on "UCA202 Digital" listed before it.
+    #[test]
+    fn an_exact_name_beats_a_longer_match() {
+        let have = names(&["UCA202 Digital", "UCA202"]);
+        assert_eq!(match_device(&have, "UCA202"), Some(1));
+        assert_eq!(match_device(&have, "uca202 digital"), Some(0));
+    }
+
+    /// No match is no device — never a silent fall back to the default
+    /// output, which would play the set out of the wrong socket.
+    #[test]
+    fn no_match_is_none() {
+        let have = names(&["default", "HDMI"]);
+        assert_eq!(match_device(&have, "scarlett"), None);
+        assert_eq!(match_device(&have, "   "), None, "an empty query matches nothing");
+        assert_eq!(match_device(&[], "anything"), None);
+    }
+
+    /// The asked-for period is brought inside the device's range rather than
+    /// failing the stream; a device that reports no range keeps its own
+    /// period (asking for a size it rejects would leave the deck silent,
+    /// rebuilding for ever on Linux).
+    #[test]
+    fn the_period_is_clamped_to_the_device() {
+        assert_eq!(period_in_range(128, Some((64, 2048))), Some(128), "a period it takes is kept");
+        assert_eq!(period_in_range(16,  Some((64, 2048))), Some(64),  "too small → its minimum");
+        assert_eq!(period_in_range(8192, Some((64, 2048))), Some(2048), "too big → its maximum");
+        assert_eq!(period_in_range(128, None), None, "no range → the device's default period");
+    }
+    /// A name that matches nothing is an error naming what there is, so a
+    /// typo is diagnosable.  (On Linux `default_output` then waits for the
+    /// device, as it does for a default one that is not there yet — an
+    /// appliance's USB interface may appear after the deck does — and this
+    /// message is what the log shows.)
+    #[test]
+    fn an_unmatched_name_lists_the_devices() {
+        let Err(e) = open_device(Some("no-such-interface-xyzzy")) else {
+            panic!("a name that matches nothing must not open a device");
+        };
+        let msg = format!("{e:#}");
+        assert!(msg.contains("no-such-interface-xyzzy"), "says what was asked for: {msg}");
+        assert!(msg.contains("available:"), "lists what there is: {msg}");
     }
 }

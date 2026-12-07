@@ -81,6 +81,31 @@ pub(crate) fn try_realtime(name: &str, prio: i32) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn try_realtime(_name: &str, _prio: i32) {}
 
+/// Keep every page resident: `mlockall(MCL_CURRENT | MCL_FUTURE)`.
+///
+/// A page fault in the audio path is a multi-millisecond stall, which is a
+/// click — and it is the one glitch RT priority cannot prevent, because a
+/// SCHED_FIFO thread blocks on the fault like any other.  Locking also pins
+/// the decoded track (~127 MB on the Pi), which is what we want on a deck:
+/// nothing in the playback path should ever be paged out.
+///
+/// Needs `RLIMIT_MEMLOCK` headroom (`deploy/pi/rt-audio`, or systemd's
+/// `LimitMEMLOCK`).  Without it this logs once and carries on — the deck
+/// plays either way.  `OPENDECK_MLOCK=0` opts out, for a desktop where
+/// pinning a whole workspace's memory is rude.
+#[cfg(target_os = "linux")]
+pub fn try_mlock() {
+    if std::env::var("OPENDECK_MLOCK").as_deref() == Ok("0") { return; }
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } == 0 {
+        log::info!("memory locked resident (mlockall): no page faults in the audio path");
+    } else {
+        let e = std::io::Error::last_os_error();
+        log::info!("memory not locked ({e}) — see deploy/pi/rt-audio for the memlock limit; a page fault can still click");
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub fn try_mlock() {}
+
 /// Minimum free slots required before processing another block.
 ///
 /// At the minimum supported speed (0.25×) RubberBand outputs 4× input frames:

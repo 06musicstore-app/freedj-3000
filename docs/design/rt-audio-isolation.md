@@ -4,8 +4,26 @@ WORKSTREAMS A3. How to make freedj's audio glitch-free under load — the thing
 that will bite on a Pi 5 running a compositor, a busy render thread, network
 Link, and (eventually) two decks, all competing for four cores.
 
-Nothing here is implemented yet. This is the plan, cheapest and most valuable
-first.
+Status, 2026-12-07 — the first four layers are **built**; this document used
+to say "nothing here is implemented yet", which was true when it was written
+and badly misleading afterwards. What is where:
+
+| Layer | State | Where |
+|---|---|---|
+| 1. xrun counter | **built** | `AudioStats { underrun_samples, underrun_events, dropped_frames }` in `crates/app/src/audio.rs`; logged at WARN on change in `lib.rs` ("AUDIO UNDERRUN: … ring starved"); asserted zero by the steady-play tests |
+| 2. `mlockall` | **built** | `audio::try_mlock()`, called first in `desktop_main`; `OPENDECK_MLOCK=0` opts out; needs the memlock limit in `deploy/pi/rt-audio` |
+| 3. `SCHED_FIFO` | **built** | `audio::try_realtime()` — `audio-proc` at 20, the cpal device thread at 30; `OPENDECK_RT=0` opts out |
+| 3b. Ring sizing | **built, beyond the plan** | `back_pressure_slots()` / `fill_target()` per speed, and `OPENDECK_RING_MS` for a board whose scheduler wakes the producer late |
+| B3. Device + period | **built** | `--audio-device` / `--audio-period` / `--list-audio-devices` (`audio_cpal.rs`) |
+| 4. CPU affinity / `isolcpus` | **not built** | no `sched_setaffinity` anywhere; boot config + a few syscalls |
+| 5. PREEMPT_RT | not built | note only |
+
+So the remaining work is layer 4, and the measurement that justifies it: the
+xrun counter under a real two-player load on the Pi 5. The allocation audit
+below is also still open.
+
+The rest of this document is the original plan, cheapest and most valuable
+first; read it with the table above.
 
 ## The two audio threads, and what each needs
 
@@ -33,7 +51,7 @@ nothing counts it.
 
 ## Layers of defense, cheapest and most valuable first
 
-### 1. Make glitches visible — xrun counter (do this first)
+### 1. Make glitches visible — xrun counter (do this first) — BUILT
 
 You cannot tune what you cannot see. The consumer already detects underrun
 implicitly: every `consumer.pop()` that returns `Err` while playing is a
@@ -46,7 +64,7 @@ a number that goes up. Every layer below is judged by whether it drives that
 number to zero. **This is the single highest-value step and should land before
 any of the OS-level work.**
 
-### 2. Lock memory resident — `mlockall` (cheap, portable)
+### 2. Lock memory resident — `mlockall` (cheap, portable) — BUILT
 
 A page fault in the audio path (memory paged out, then faulted back in) is a
 multi-millisecond stall — a guaranteed glitch. `mlockall(MCL_CURRENT|MCL_FUTURE)`
@@ -57,7 +75,7 @@ Cost: needs `RLIMIT_MEMLOCK` headroom (unlimited for the audio user, or a
 `memlock` entry in `limits.conf`). One `libc::mlockall` call behind a
 `#[cfg(unix)]`. No downside on a dedicated deck.
 
-### 3. Real-time priority on the producer — `SCHED_FIFO`
+### 3. Real-time priority on the producer — `SCHED_FIFO` — BUILT
 
 Give `audio-proc` a real-time scheduling class so the compositor and render
 thread cannot preempt it for long. Modest priority — **below** the audio
@@ -75,7 +93,7 @@ Needs privilege: `RLIMIT_RTPRIO` (via `limits.conf` `@audio ... rtprio`), or
 `setcap cap_sys_nice+ep` on the binary, or joining PipeWire's rtkit. For an
 appliance, the systemd unit sets `LimitRTPRIO`.
 
-### 4. Dedicate a core — CPU isolation (the appliance step)
+### 4. Dedicate a core — CPU isolation (the appliance step) — NOT BUILT
 
 On a shipping deck, give the audio path a core that nothing else runs on:
 
@@ -111,23 +129,31 @@ recorded so the option is known. Raspberry Pi OS can run an RT kernel.
   On PipeWire this is handled (rtkit). If we ever move to a raw-ALSA or JACK
   backend for lower latency, we own the callback and must set its priority and
   affinity ourselves — a reason the backend choice (below) matters.
-- **Backend / device selection is a prerequisite (WORKSTREAMS B3).** Today
-  `cpal::default_host()` + default device grabs whatever ALSA hands back — on
-  the Pi it opened a device that did **not** route through PipeWire and
-  produced no sound. RT isolation is moot if we cannot even choose the output.
-  `--device` selection, and deciding PipeWire-vs-JACK-vs-ALSA-direct, comes
-  first for a real deck (a USB interface with a low, fixed period is the target
-  anyway, not HDMI).
+- **Backend / device selection (WORKSTREAMS B3) — BUILT.** The default
+  device grabbed whatever ALSA handed back — on the Pi that was a device which
+  did **not** route through PipeWire and produced no sound. Now
+  `--audio-device <name>` picks an output by a substring of its name (exact
+  match first), `--audio-period <frames>` asks for a fixed period clamped to
+  what the device reports, and `--list-audio-devices` prints the choices with
+  their period ranges. Every path that opens a device — first open, the
+  supervisor's rebuild, the wait-for-a-device loop — asks for the same one, so
+  a named USB interface is still what is waited for when it is unplugged at
+  boot. Still open: whether a real deck wants PipeWire, JACK or ALSA direct;
+  the target is a USB interface at a low fixed period, not HDMI.
 
 ## Recommended increments
 
-1. **xrun counter** — visible glitches. No privilege. Do now.
-2. **`mlockall`** — no paging. Trivial, safe.
-3. **Device selection (B3)** — be able to open the right output (USB interface)
-   with a known period. Prerequisite for anything audio-serious.
-4. **`SCHED_FIFO` on `audio-proc`** + the allocation audit — no preemption
-   stalls. Gated by rtprio permission (limits.conf / setcap / systemd).
-5. **`isolcpus` + affinity** — the appliance step, deterministic. Boot config.
+1. ~~**xrun counter** — visible glitches. No privilege.~~ **done**
+2. ~~**`mlockall`** — no paging. Trivial, safe.~~ **done**
+3. ~~**Device selection (B3)** — open the right output with a known period.~~
+   **done**
+4. **`SCHED_FIFO` on `audio-proc`** — **done**; the allocation audit is
+   **still open** (the end-of-track `silence` vec, and confirming Rubber Band
+   is configured not to allocate after `setMaxProcessSize`). Do that audit
+   before trusting RT priority under a two-player load.
+5. **`isolcpus` + affinity** — the appliance step, deterministic. Boot config
+   plus `sched_setaffinity`. **Next**, and the one the Pi 5 two-deck case
+   needs: core 3 for both DSP producers, 0–2 for render, Link and decode.
 6. PREEMPT_RT only if 1–5 leave residual xruns.
 
 Steps 1–2 are worth doing regardless of platform. Steps 3–5 are where the Pi
