@@ -102,6 +102,16 @@ click (L3) does; the loop never sleeps past 50 ms so the layer behind gets
 its tick. Under `OPENDECK_BARE_SCREEN` on a square panel the layer behind
 is in the WAVEFORM strip and the readouts below are the front layer's.
 
+## On a handheld's panel
+
+Under `OPENDECK_BARE_SCREEN` on a panel taller than 16:9, the layer behind
+is not in the strip but in the panel under the screen, drawn by the
+renderer's second slot (`Renderer::set_peer`, `Viewports::peer`): the same
+shader / CPU rasteriser as the main waveform, fed the layer's own columns
+(`DualDeck::feed_peer` → `PeerKey::Local`). On one deck the same panel shows
+a Link player, its detail turned back into columns
+(`remotewave::peer_wave`). The flip resets the slot (`take_screen`).
+
 ## Found on the way
 
 - The Link strip (a real player's waveform) draws the 20-byte detail header

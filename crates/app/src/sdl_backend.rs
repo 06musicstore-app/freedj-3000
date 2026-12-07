@@ -408,6 +408,18 @@ impl SdlHost {
 
 // ── Renderer ──────────────────────────────────────────────────────────────────
 
+/// The other deck's columns (as `SdlRenderer::cols` lays them out) and its
+/// textures.
+struct SdlPeer {
+    cols:     Vec<u32>,
+    num_cols: u32,
+    amp_gain: f32,
+    rb:       bool,
+    wave_tex: Option<(Texture, u32, u32)>,
+    over_tex: Option<(Texture, u32, u32)>,
+    pix:      Vec<u32>,
+}
+
 pub struct SdlRenderer {
     canvas:   Canvas<Window>,
     tc:       TextureCreator<WindowContext>,
@@ -437,6 +449,8 @@ pub struct SdlRenderer {
     /// Whole-pixel scroll cache for the enlarged waveform (`OPENDECK_WAVE_SCROLL`
     /// = pixel, the default here; `smooth` re-rasterises every frame).
     wave_cache: Option<WaveCache>,
+    /// The other deck (`set_peer`), drawn by the same rasteriser.
+    peer:       Option<SdlPeer>,
     /// GPU scroll: two render targets the field ping-pongs between (the
     /// previous one copied across by the pixel delta, the new columns
     /// uploaded as a strip), when the renderer supports targets.
@@ -457,6 +471,27 @@ impl SdlRenderer {
     /// `cols` = the track's columns, then its RGB levels (`rgb_for`:
     /// rekordbox's or ours, converted once here, not per frame), then the
     /// overall waveform's RGB data (`preview_for`).
+    /// The other deck's waveform or overview, rasterised as this deck's
+    /// are (no scroll cache: it is the smaller of the two).
+    fn draw_peer(&mut self, p: &WaveformParams, kind: Kind, rect: [f32; 4]) -> Result<()> {
+        let Some(px) = PxRect::from_f32(rect) else { return Ok(()) };
+        let Some(peer) = self.peer.as_mut() else { return Ok(()) };
+        let slot = match kind { Kind::Wave => &mut peer.wave_tex, Kind::Overview => &mut peer.over_tex };
+        if !matches!(slot, Some((_, w, h)) if *w == px.w && *h == px.h) {
+            if let Some((old, _, _)) = slot.take() { unsafe { old.destroy(); } }
+            let tex = self.tc.create_texture_streaming(PixelFormatEnum::ABGR8888, px.w, px.h)
+                .map_err(|e| anyhow!("peer waveform texture {}x{}: {e}", px.w, px.h))?;
+            *slot = Some((tex, px.w, px.h));
+        }
+        let t = Instant::now();
+        waveform_cpu::draw(&self.lut, p, &peer.cols, kind, px, &mut peer.pix);
+        crate::perf_accum("peer_wave_cpu", t.elapsed());
+        let (tex, _, _) = slot.as_mut().expect("just made");
+        tex.update(None, bytemuck::cast_slice(&peer.pix), px.w as usize * 4).map_err(|e| anyhow!("peer waveform upload: {e}"))?;
+        self.canvas.copy(tex, None, Rect::new(px.x, px.y, px.w, px.h)).map_err(|e| anyhow!("peer waveform blit: {e}"))?;
+        Ok(())
+    }
+
     fn append_rgb(&mut self) {
         let n = self.num_cols as usize;
         self.cols.truncate(n);
@@ -494,6 +529,7 @@ impl SdlRenderer {
             },
             wave_tgt: None,
             pix: Vec::new(),
+            peer: None,
             lut: Lut::new(),
             capture: None,
             fill: None,
@@ -733,6 +769,22 @@ impl Renderer for SdlRenderer {
         log::info!("waveform reloaded: {} columns, peak {:.2} → gain {:.2}", self.num_cols, peak, gain);
     }
 
+    fn set_peer(&mut self, peer: Option<(&WaveformCache, Option<std::sync::Arc<crate::waveform_cpu::RbWave>>)>) {
+        if let Some(old) = self.peer.take() {
+            for (t, _, _) in [old.wave_tex, old.over_tex].into_iter().flatten() { unsafe { t.destroy(); } }
+        }
+        self.peer = peer.filter(|(w, _)| !w.columns.is_empty()).map(|(w, rb)| {
+            let mut cols: Vec<u32> = w.columns.iter().map(|c| u32::from_le_bytes(*c)).collect();
+            let n = cols.len() as u32;
+            let (_, amp_gain) = display_gain(&cols);
+            let rgb = crate::waveform_cpu::rgb_for(&cols, rb.as_deref(), w.hop_size, w.sample_rate);
+            let prev = crate::waveform_cpu::preview_for(rb.as_deref(), &cols, w.hop_size, w.sample_rate);
+            cols.extend(rgb);
+            cols.extend(prev);
+            SdlPeer { cols, num_cols: n, amp_gain, rb: rb.is_some_and(|r| !r.detail.is_empty()), wave_tex: None, over_tex: None, pix: Vec::new() }
+        });
+    }
+
     fn set_rgb(&mut self, rgb: Option<std::sync::Arc<crate::waveform_cpu::RbWave>>) {
         self.rb_rgb = rgb;
         self.append_rgb();
@@ -771,7 +823,8 @@ impl Renderer for SdlRenderer {
         // (output pixels), everything else is squeezed as it is drawn.
         let (xs, out_w) = self.fill.map_or((1.0, sw), |f| (f.xs, f.out_w));
         let sq = |r: [f32; 4]| [r[0] * xs, r[1], r[2] * xs, r[3]];
-        let vp = &Viewports { wave: sq(vp.wave), overview: sq(vp.overview), ..*vp };
+        let vp = &Viewports { wave: sq(vp.wave), overview: sq(vp.overview),
+                              peer: vp.peer.map(|f| crate::renderer::PeerFrame { wave: sq(f.wave), overview: sq(f.overview), ..f }), ..*vp };
         let mut params = WaveformParams::from_frame(snap, vp, self.cols_visible, self.color_mode, self.amp_gain,
                                                     self.num_cols, out_w, sh);
         if self.detail.is_some() { params.detail_off = self.num_cols as f32; }
@@ -785,6 +838,13 @@ impl Renderer for SdlRenderer {
         self.canvas.clear();
         if let Err(e) = self.draw_waveform(&params, Kind::Wave, vp.wave) { log::warn!("{e:#}"); }
         if let Err(e) = self.draw_waveform(&params, Kind::Overview, vp.overview) { log::warn!("{e:#}"); }
+        if let (Some(f), Some(peer)) = (vp.peer, self.peer.as_ref()) {
+            let mut pp = WaveformParams::for_peer(&params, &f, peer.num_cols, peer.amp_gain, peer.rb);
+            pp.rgb_off = peer.num_cols as f32;
+            pp.ov_off = peer.num_cols as f32 * 2.0;
+            if let Err(e) = self.draw_peer(&pp, Kind::Wave, f.wave) { log::warn!("{e:#}"); }
+            if let Err(e) = self.draw_peer(&pp, Kind::Overview, f.overview) { log::warn!("{e:#}"); }
+        }
 
         // ── egui (pass 2) ────────────────────────────────────────────────
         for (id, delta) in &full_output.textures_delta.set {
@@ -849,6 +909,9 @@ impl Drop for SdlRenderer {
         for (_, (t, _)) in self.textures.drain() { unsafe { t.destroy(); } }
         if let Some((t, _, _)) = self.wave_tex.take() { unsafe { t.destroy(); } }
         if let Some((t, _, _)) = self.over_tex.take() { unsafe { t.destroy(); } }
+        if let Some(p) = self.peer.take() {
+            for (t, _, _) in [p.wave_tex, p.over_tex].into_iter().flatten() { unsafe { t.destroy(); } }
+        }
         if let Some((t, strip, _, _, _)) = self.wave_tgt.take() {
             for x in t { unsafe { x.destroy(); } }
             unsafe { strip.destroy(); }

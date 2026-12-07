@@ -340,7 +340,12 @@ pub fn draw(ctx: &egui::Context, snap: &DeckSnapshot, lay: &Layout, view: &Scree
         let p = ui.painter();
         match face {
             Some(f) => crate::cdjface::draw(ui, ctx, snap, f, lay.screen, view, tag_list, chrome, out),
-            None => for part in cover(ui.max_rect(), lay.screen, lay.screen) { p.rect_filled(part, 0.0, BG); },
+            None => {
+                // A handheld's panel under the screen is the other deck's
+                // waveform (the renderer's): leave it uncovered.
+                let keep = ctx.data(|d| d.get_temp::<Option<Rect>>(egui::Id::new(KEEP_BELOW))).flatten().unwrap_or(lay.screen);
+                for part in cover(ui.max_rect(), lay.screen, keep) { p.rect_filled(part, 0.0, BG); }
+            }
         }
         for part in cover(lay.screen, lay.wave, lay.overview) {
             p.rect_filled(part, 0.0, BG);
@@ -409,53 +414,63 @@ pub fn handheld_split(win: Rect) -> Option<(Rect, Rect)> {
     })
 }
 
-/// The space under the CDJ-3000 screen on a handheld: its time, BPM and
-/// tempo again at a size a 4" panel reads at arm's length, then the key,
-/// SYNC / MASTER and the BEAT JUMP size.  Readouts only; the pad is the
-/// control surface.
-pub fn handheld_panel(ctx: &egui::Context, snap: &DeckSnapshot, r: Rect) {
-    egui::Area::new(egui::Id::new("handheld_panel")).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
+/// egui temp data: the rect under a handheld's screen (`Option<Rect>`),
+/// which the letterbox ground must leave to the other deck's waveform.
+pub const KEEP_BELOW: &str = "cdj3000_keep_below";
+
+/// The panel under a handheld's screen: a header row, the other deck's
+/// enlarged waveform and its overview (none on a short band, the 4:3 R36S).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeerPanel { pub area: Rect, pub header: Rect, pub wave: Rect, pub overview: Rect }
+
+pub fn peer_panel_layout(r: Rect) -> PeerPanel {
+    let header_h = (r.height() * 0.2).clamp(22.0, 52.0);
+    let header = Rect::from_min_size(r.min, egui::vec2(r.width(), header_h));
+    let gap = 4.0;
+    let over_h = if r.height() > 200.0 { (r.height() * 0.15).round() } else { 0.0 };
+    let overview = Rect::from_min_max(Pos2::new(r.min.x + 8.0, r.max.y - over_h - gap), Pos2::new(r.max.x - 8.0, r.max.y - gap));
+    let wave_bottom = if over_h > 0.0 { overview.min.y - gap } else { r.max.y - gap };
+    let wave = Rect::from_min_max(Pos2::new(r.min.x, header.max.y + gap), Pos2::new(r.max.x, wave_bottom));
+    PeerPanel { area: r, header, wave, overview: if over_h > 0.0 { overview } else { Rect::NOTHING } }
+}
+
+/// The other deck's header over its waveform (which the renderer draws):
+/// its badge (A/B or player number; orange when it is master), title, and on
+/// the right where it is, its tempo and pitch.  No other deck: says so.
+pub fn peer_panel(ctx: &egui::Context, d: Option<&crate::snapshot::PeerDeck>, l: &PeerPanel) {
+    egui::Area::new(egui::Id::new("peer_panel")).fixed_pos(l.area.min).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
         let p = ui.painter();
-        p.rect_filled(r, 0.0, BG);
-        p.hline(r.x_range(), r.min.y + 1.0, egui::Stroke::new(1.0, COLUMN));
-        // One unit: the panel's width over the screen's 1280.
-        let u = r.width() / ASPECT.x;
-        let (l, rx) = (r.min.x + 40.0 * u, r.max.x - 40.0 * u);
-        let secs = if snap.remain_mode { snap.remaining_secs() } else { snap.elapsed_secs() };
-        let (m, sec, tenth) = ((secs / 60.0).floor() as u64, (secs % 60.0).floor() as u64, (secs.fract() * 10.0).floor() as u64);
-        let time = format!("{}{m:02}:{sec:02}", if snap.remain_mode { "-" } else { "" });
-        let bpm = snap.bpm().map_or("--.-".to_string(), |b| format!("{b:.1}"));
-        let tp = snap.tempo_percent();
-        let tempo = format!("{}{:.2}%", if tp >= 0.0 { "+" } else { "" }, tp);
-        // A short band (the 4:3 R36S leaves 120 px under the screen): one
-        // row, time | tempo | BPM, sized to the band.
-        if r.height() < r.width() * 0.3 {
-            let px = r.height() * 0.62 / u;
-            let cy = r.center().y;
-            let t = label(ui, Pos2::new(l, cy), Align2::LEFT_CENTER, &time, px, u, TEXT);
-            label(ui, Pos2::new(t.max.x + 2.0 * u, cy + px * 0.2 * u), Align2::LEFT_CENTER, format!(".{tenth}"), px * 0.5, u, TEXT);
-            label(ui, Pos2::new(r.center().x + 70.0 * u, cy), Align2::CENTER_CENTER, &tempo, px * 0.5, u,
-                  if snap.master { BARS_ORANGE } else if snap.sync { SEL_BLUE } else { TEXT });
-            label(ui, Pos2::new(rx, cy), Align2::RIGHT_CENTER, &bpm, px, u, TEXT);
+        p.rect_filled(l.header, 0.0, PANE);
+        p.hline(l.area.x_range(), l.area.min.y + 0.5, egui::Stroke::new(1.0, COLUMN));
+        let u = l.area.width() / ASPECT.x;
+        let cy = l.header.center().y;
+        let px = (l.header.height() / u * 0.55).min(40.0);
+        let Some(d) = d else {
+            label(ui, l.area.center(), Align2::CENTER_CENTER, "NO OTHER DECK", 30.0, u, DIM);
             return;
-        }
-        let row = r.height() / 3.0;
-        let y1 = r.min.y + row * 0.85;
-        let t = label(ui, Pos2::new(l, y1), Align2::LEFT_CENTER, &time, 190.0, u, TEXT);
-        label(ui, Pos2::new(t.max.x + 4.0 * u, y1 + 40.0 * u), Align2::LEFT_CENTER, format!(".{tenth}"), 90.0, u, TEXT);
-        label(ui, Pos2::new(rx, y1), Align2::RIGHT_CENTER, &bpm, 190.0, u, TEXT);
-        label(ui, Pos2::new(rx, y1 - 105.0 * u), Align2::RIGHT_CENTER, "BPM", 34.0, u, DIM);
-        let y2 = r.min.y + row * 2.15;
-        label(ui, Pos2::new(l, y2), Align2::LEFT_CENTER, &tempo, 96.0, u, TEXT);
-        label(ui, Pos2::new(l, y2 + 78.0 * u), Align2::LEFT_CENTER,
-              format!("TEMPO ±{:.0}{}", snap.tempo_range * 100.0, if snap.key_lock { "   MT" } else { "" }), 34.0, u, DIM);
-        if let Some(k) = snap.shown_key() {
-            label(ui, Pos2::new(r.center().x + 60.0 * u, y2), Align2::CENTER_CENTER, k, 96.0, u, TEXT);
-            label(ui, Pos2::new(r.center().x + 60.0 * u, y2 + 78.0 * u), Align2::CENTER_CENTER, "KEY", 34.0, u, DIM);
-        }
-        let badge = if snap.master { Some(("MASTER", BARS_ORANGE)) } else if snap.sync { Some(("SYNC", SEL_BLUE)) } else { None };
-        if let Some((b, c)) = badge { label(ui, Pos2::new(rx, y2), Align2::RIGHT_CENTER, b, 72.0, u, c); }
-        label(ui, Pos2::new(rx, y2 + 78.0 * u), Align2::RIGHT_CENTER, format!("BEAT JUMP {}", snap.beat_jump_beats), 34.0, u, DIM);
+        };
+        // Its playhead as the main waveform's: the skin's white line over
+        // the shader's (which is the XDJ's red).
+        p.vline(l.wave.center().x, l.wave.y_range(), egui::Stroke::new(2.0, TEXT));
+        // Badge: a square the header's height.
+        let b = Rect::from_min_size(l.header.min + egui::vec2(6.0 * u, 4.0 * u), egui::vec2(l.header.height() - 8.0 * u, l.header.height() - 8.0 * u));
+        if d.master { p.rect_filled(b, 3.0 * u, BARS_ORANGE); } else { p.rect_stroke(b, 3.0 * u, egui::Stroke::new(1.5, if d.playing { TEXT } else { DIM })); }
+        label(ui, b.center(), Align2::CENTER_CENTER, &d.badge, px, u, if d.master { BG } else { TEXT });
+        let secs = d.playhead_s.max(0.0);
+        let time = format!("{:02}:{:02}", (secs / 60.0).floor() as u64, (secs % 60.0).floor() as u64);
+        let bpm = d.bpm.map_or("--.-".to_string(), |b| format!("{b:.1}"));
+        let tempo = format!("{}{:.2}%", if d.tempo_pct >= 0.0 { "+" } else { "" }, d.tempo_pct);
+        let right = l.header.max.x - 12.0 * u;
+        let t = label(ui, Pos2::new(right, cy), Align2::RIGHT_CENTER, &tempo, px * 0.8, u, if d.sync { SEL_BLUE } else { TEXT });
+        let bp = label(ui, Pos2::new(t.min.x - 28.0 * u, cy), Align2::RIGHT_CENTER, &bpm, px, u, TEXT);
+        let tm = label(ui, Pos2::new(bp.min.x - 28.0 * u, cy), Align2::RIGHT_CENTER, &time, px, u, TEXT);
+        // The title in what is left, cut short rather than run under them.
+        let title_x = b.max.x + 14.0 * u;
+        let room = (tm.min.x - 20.0 * u - title_x).max(0.0);
+        let font = FontId::proportional(px * u);
+        let mut title = d.title.clone();
+        while !title.is_empty() && ui.fonts(|f| f.layout_no_wrap(title.clone(), font.clone(), TEXT).size().x) > room { title.pop(); }
+        label(ui, Pos2::new(title_x, cy), Align2::LEFT_CENTER, title, px, u, TEXT);
     });
 }
 
@@ -3393,5 +3408,19 @@ mod handheld_tests {
         assert_eq!((s.height(), below.height()), (360.0, 120.0));
         assert!(handheld_split(win(1280.0, 720.0)).is_none(), "16:9: the screen fills it");
         assert!(handheld_split(win(800.0, 480.0)).is_none(), "the 7\" panel is near enough 16:9");
+    }
+
+    /// The other deck's panel: a header, its waveform, and its overview
+    /// where the band is tall enough (not on the 4:3 R36S's 120 px).
+    #[test]
+    fn the_other_decks_panel_fits_both_handhelds() {
+        let r = Rect::from_min_size(Pos2::new(0.0, 405.0), egui::vec2(720.0, 315.0));
+        let l = peer_panel_layout(r);
+        assert!(r.contains_rect(l.header) && r.contains_rect(l.wave) && r.contains_rect(l.overview));
+        assert!(l.header.max.y <= l.wave.min.y && l.wave.max.y <= l.overview.min.y, "stacked, no overlap");
+        assert!(l.wave.height() > 150.0, "the waveform gets most of it: {}", l.wave.height());
+        let l = peer_panel_layout(Rect::from_min_size(Pos2::new(0.0, 360.0), egui::vec2(640.0, 120.0)));
+        assert!(l.overview.is_negative() || l.overview.area() == 0.0, "no overview on a short band");
+        assert!(l.wave.height() > 70.0, "{}", l.wave.height());
     }
 }

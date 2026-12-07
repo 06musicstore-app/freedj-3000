@@ -179,6 +179,26 @@ pub struct Viewports {
     pub cdj: bool,
     /// LIGHT MODE (`WaveformParams::light`).
     pub light: bool,
+    /// The other deck (a dual deck's layer behind, or a player on Link),
+    /// drawn from `Renderer::set_peer`'s columns by the same waveform code
+    /// as this deck's, into its own two rects.  None = not shown.
+    pub peer: Option<PeerFrame>,
+}
+
+/// Where and how far along the other deck's waveform is this frame.  In
+/// its own columns (`set_peer`'s: a Link player's are 150 a second).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeerFrame {
+    /// Its enlarged waveform and overview, in physical pixels.
+    pub wave:     [f32; 4],
+    pub overview: [f32; 4],
+    pub playhead_col:     f32,
+    /// Columns across its enlarged waveform: the same span of time as ours.
+    pub cols_visible:     f32,
+    /// Its beat grid in columns (period 0 = no grid), for the tick marks.
+    pub beat_anchor_col:  f32,
+    pub beat_period_cols: f32,
+    pub downbeat_offset:  f32,
 }
 
 /// Waveform colour scheme, matching the CDJ `Waveform Color` setting.
@@ -200,6 +220,9 @@ pub trait Renderer {
     /// instead of our bands. `None` = a track without one. Kept across
     /// `set_waveform` (a streaming track grows).
     fn set_rgb(&mut self, rgb: Option<std::sync::Arc<crate::waveform_cpu::RbWave>>);
+    /// The other deck's waveform (`Viewports::peer` says where and when),
+    /// with its rekordbox RGB detail if it has one; `None` drops it.
+    fn set_peer(&mut self, peer: Option<(&WaveformCache, Option<std::sync::Arc<crate::waveform_cpu::RbWave>>)>);
     fn resize(&mut self, width: u32, height: u32);
     /// Write the next rendered frame to `path` as a PNG.
     fn request_capture(&mut self, path: std::path::PathBuf);
@@ -286,7 +309,61 @@ impl WaveformParams {
     }
 }
 
+impl WaveformParams {
+    /// The other deck's draw: this deck's frame (colour mode, look, light)
+    /// with its own columns, playhead, grid and rects, and none of this
+    /// deck's markers (cue, loop, slip, stem mix).  Its beats are ticked
+    /// inside the waveform: there are no tick rows around its field.  The
+    /// backend sets `rgb_off` / `ov_off` for its buffer.
+    pub fn for_peer(main: &WaveformParams, f: &PeerFrame, num_cols: u32, amp_gain: f32, rb_heights: bool) -> Self {
+        WaveformParams {
+            playhead_col:      f.playhead_col,
+            cols_visible:      f.cols_visible,
+            num_cols:          num_cols as f32,
+            beat_anchor_col:   f.beat_anchor_col,
+            beat_period_cols:  f.beat_period_cols,
+            downbeat_offset:   f.downbeat_offset,
+            beat2_period_cols: 0.0,
+            wave_rect:         f.wave,
+            over_rect:         f.overview,
+            // As `from_frame`: the CDJ's waveform fills its field.
+            amp_gain:          if main.style == 1.0 { amp_gain * 1.5 } else { amp_gain },
+            dim_played:        0.0,
+            cue_col:           -1.0e9,
+            loop_start_col:    0.0,
+            loop_end_col:      0.0,
+            slip_col:          -1.0,
+            detail_off:        0.0,
+            rgb_heights:       if rb_heights { 1.0 } else { 0.0 },
+            playhead_frac:     0.5,
+            ..*main
+        }
+    }
+}
+
+/// The other deck's columns on the GPU (`Renderer::set_peer`).
+struct PeerSlot {
+    bind_group: wgpu::BindGroup,
+    _buf:       wgpu::Buffer,
+    num_cols:   u32,
+    amp_gain:   f32,
+    rb:         bool,
+}
+
 // ── wgpu renderer ─────────────────────────────────────────────────────────────
+
+/// The pixels the other deck's draw may touch: the box around its two
+/// rects, inside the surface; None when that is empty.
+pub(crate) fn peer_scissor(f: &PeerFrame, sw: u32, sh: u32) -> Option<[u32; 4]> {
+    let rects = [f.wave, f.overview].into_iter().filter(|r| r[2] > 0.0 && r[3] > 0.0);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for r in rects { x0 = x0.min(r[0]); y0 = y0.min(r[1]); x1 = x1.max(r[0] + r[2]); y1 = y1.max(r[1] + r[3]); }
+    let x0 = x0.max(0.0).floor() as u32;
+    let y0 = y0.max(0.0).floor() as u32;
+    let x1 = (x1.ceil().max(0.0) as u32).min(sw);
+    let y1 = (y1.ceil().max(0.0) as u32).min(sh);
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
 
 /// The column buffer: `data`, then as many zero columns for the stem mix,
 /// then the RGB levels (`rgb`, one per column), then the overall waveform's
@@ -317,6 +394,9 @@ pub struct WgpuRenderer {
     // Waveform pass
     waveform_pipeline:   wgpu::RenderPipeline,
     waveform_bind_group: wgpu::BindGroup,
+    /// The other deck: its columns and bind group, and its own params.
+    peer:                Option<PeerSlot>,
+    peer_params_buf:     wgpu::Buffer,
     waveform_bgl:        wgpu::BindGroupLayout,
     params_buf:          wgpu::Buffer,
     num_cols:            u32,
@@ -582,6 +662,11 @@ impl WgpuRenderer {
             contents: bytemuck::bytes_of(&initial_params),
             usage:    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let peer_params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:    Some("peer_params"),
+            contents: bytemuck::bytes_of(&initial_params),
+            usage:    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
 
         // ── Bind group layout ─────────────────────────────────────────────────
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -689,6 +774,8 @@ impl WgpuRenderer {
             queue,
             waveform_pipeline,
             waveform_bind_group,
+            peer: None,
+            peer_params_buf,
             waveform_bgl: bind_group_layout,
             params_buf,
             num_cols,
@@ -794,6 +881,26 @@ impl Renderer for WgpuRenderer {
         self.queue.write_buffer(&self.waveform_buf, (n * 3 * 4) as u64, bytemuck::cast_slice(&prev));
     }
 
+    fn set_peer(&mut self, peer: Option<(&WaveformCache, Option<std::sync::Arc<crate::waveform_cpu::RbWave>>)>) {
+        self.peer = peer.filter(|(w, _)| !w.columns.is_empty()).map(|(w, rb)| {
+            let data: Vec<u32> = w.columns.iter().map(|c| u32::from_le_bytes(*c)).collect();
+            let (_, amp_gain) = display_gain(&data);
+            let rgb = crate::waveform_cpu::rgb_for(&data, rb.as_deref(), w.hop_size, w.sample_rate);
+            let prev = crate::waveform_cpu::preview_for(rb.as_deref(), &data, w.hop_size, w.sample_rate);
+            let buf = column_buffer(&self.device, &data, &rgb, &prev);
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label:  Some("peer_bg"),
+                layout: &self.waveform_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: self.peer_params_buf.as_entire_binding() },
+                ],
+            });
+            let rb = rb.is_some_and(|r| !r.detail.is_empty());
+            PeerSlot { bind_group, _buf: buf, num_cols: data.len() as u32, amp_gain, rb }
+        });
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -829,7 +936,8 @@ impl Renderer for WgpuRenderer {
 
         // Fill: the layout is wider than the surface; squeeze it across.
         let xs = squeeze_x();
-        let vp_out = Viewports { wave: squeeze_rect(vp.wave, xs), overview: squeeze_rect(vp.overview, xs), ..*vp };
+        let vp_out = Viewports { wave: squeeze_rect(vp.wave, xs), overview: squeeze_rect(vp.overview, xs),
+                                 peer: vp.peer.map(|f| PeerFrame { wave: squeeze_rect(f.wave, xs), overview: squeeze_rect(f.overview, xs), ..f }), ..*vp };
         let vp = &vp_out;
 
         // ── Update waveform scroll params ─────────────────────────────────────
@@ -840,6 +948,20 @@ impl Renderer for WgpuRenderer {
         params.ov_off = self.num_cols as f32 * 3.0;
         if self.rb_rgb.is_some() { params.rgb_heights = 1.0; }
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        // The other deck: its params, and the part of the surface it owns
+        // (the second draw is scissored to it, so the shader's ground
+        // around its rects does not wipe this deck's).
+        let (sw, sh) = (self.surface_config.width, self.surface_config.height);
+        let peer_draw = match (&self.peer, vp.peer) {
+            (Some(slot), Some(f)) => {
+                let mut pp = WaveformParams::for_peer(&params, &f, slot.num_cols, slot.amp_gain, slot.rb);
+                pp.rgb_off = slot.num_cols as f32 * 2.0;
+                pp.ov_off = slot.num_cols as f32 * 3.0;
+                self.queue.write_buffer(&self.peer_params_buf, 0, bytemuck::bytes_of(&pp));
+                peer_scissor(&f, sw, sh)
+            }
+            _ => None,
+        };
 
         // ── Get surface texture ───────────────────────────────────────────────
         // Where a frame's time goes is the difference between "vsync-paced" and
@@ -894,6 +1016,11 @@ impl Renderer for WgpuRenderer {
             pass.set_pipeline(&self.waveform_pipeline);
             pass.set_bind_group(0, &self.waveform_bind_group, &[]);
             pass.draw(0..3, 0..1);  // fullscreen triangle
+            if let (Some(slot), Some([x, y, w, h])) = (&self.peer, peer_draw) {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, &slot.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
 
         // ── Pass 2: egui overlay ──────────────────────────────────────────────

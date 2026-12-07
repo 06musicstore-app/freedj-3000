@@ -1055,6 +1055,18 @@ struct DeckApp {
     /// Dual deck: flip the screen to the other layer once this event is
     /// handled (the dev script's `layer`; TAB is caught before the deck).
     flip_requested: bool,
+    /// The other deck for the panel under a handheld's screen, this frame:
+    /// handed in by [`DualDeck`] (its layer behind), else a Link player's,
+    /// found by the frame itself.  Taken by the frame.
+    peer_deck: Option<snapshot::PeerDeck>,
+    /// Whose waveform the renderer's second slot holds (`set_peer`).
+    peer_key: Option<PeerKey>,
+    /// A Link player's waveform as our columns (`remotewave::peer_wave`),
+    /// kept while the fetched detail is the same (by its Arc's address).
+    link_peer_cols: Option<(usize, opendeck_analysis::WaveformCache, Option<Arc<waveform_cpu::RbWave>>)>,
+    /// Last frame laid out a handheld's panel: the layer behind goes there,
+    /// not in the WAVEFORM strip as well.
+    handheld_panel: bool,
     /// Last-seen audio glitch counters, to log only on change.
     prev_underruns: u64,
     prev_drops:     u64,
@@ -1452,6 +1464,10 @@ impl DeckApp {
             local_peer:     None,
             peer_playing:   false,
             peer_wave:      None,
+            peer_deck:      None,
+            peer_key:       None,
+            link_peer_cols: None,
+            handheld_panel: false,
             flip_requested: false,
         }
     }
@@ -4449,6 +4465,9 @@ impl DeckApp {
             tempo_range: self.settings.tempo_range, quantize: self.settings.quantize,
             slip_shadow,
         };
+        // The other deck for a handheld's panel (laid out last frame): the
+        // dual deck's layer behind, handed in, else a Link player's.
+        let peer_deck = if self.handheld_panel { self.peer_deck.take().or_else(|| self.link_peer()) } else { self.peer_deck = None; None };
         let _t_snap = Instant::now();
         let ip_line = if self.screen_mode == ScreenMode::Menu { Self::ip_line(&mut self.ip_cache, &self.link) } else { String::new() };
         let mut snap = make_snapshot(&self.path, self.beat_grid.as_ref(), &self.memory_cues, &self.track_tags, &self.audio, flags, pos, playing, speed, fader_speed, beat2_bpm, beat2_phase_beats, beat2_bib_v);
@@ -4467,6 +4486,8 @@ impl DeckApp {
         // Dual deck: the other layer, from this process, in place of the
         // Link master's (the strip is the other deck, master or not).
         if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
+        // A handheld's panel already shows the other deck: not the strip too.
+        if self.handheld_panel && peer_deck.is_some() { snap.remote_wave = None; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = self.stems_view();
         if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
@@ -4564,7 +4585,17 @@ impl DeckApp {
             let wave = if phone && self.phone_controls { none } else if perform { screen::perform_layout(screen_rect).wave } else { lay.wave };
             (wave, if phone && self.phone_controls { none } else { lay.overview })
         };
-        let vp   = renderer::Viewports { wave: px(wave_rect), overview: px(over_rect), dim_played: self.remain_mode, cdj: lay3k.is_some(), light: self.settings.light };
+        // A handheld's taller panel: under the screen, the other deck, drawn
+        // by the same waveform code as this one, over the same span of time.
+        let handheld = (cdj && cdjface::bare_screen()).then(|| cdj3000::handheld_split(win)).flatten().map(|(_, below)| below);
+        self.handheld_panel = handheld.is_some();
+        let peer_layout = handheld.map(cdj3000::peer_panel_layout);
+        let main_secs = Self::cols_for(self.settings.skin, self.zoom_level) * opendeck_analysis::waveform::HOP_SIZE as f32 / self.audio.sample_rate.max(1) as f32;
+        let peer = match (&peer_layout, &peer_deck) {
+            (Some(l), Some(d)) => Some(peer_frame(d, px(l.wave), px(l.overview), main_secs)),
+            _ => None,
+        };
+        let vp   = renderer::Viewports { wave: px(wave_rect), overview: px(over_rect), dim_played: self.remain_mode, cdj: lay3k.is_some(), light: self.settings.light, peer };
 
         // Build egui overlay.
         let mut raw = host.take_egui_input();
@@ -4618,11 +4649,11 @@ impl DeckApp {
         let face_ref = face.as_ref();
         let phone_ref = phone_layout.as_ref();
         let chrome = &mut self.chrome;
-        let handheld = (cdj && cdjface::bare_screen()).then(|| cdj3000::handheld_split(win)).flatten().map(|(_, below)| below);
+        self.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new(cdj3000::KEEP_BELOW), handheld));
         let mut output = self.egui_ctx.run(raw, |ctx| match &lay3k {
             Some(l) => {
                 cdj3000::draw(ctx, &snap, l, &view, &self.tag_list, cdj_face.as_ref().and_then(|(_, f)| f.as_ref()), chrome, &mut touch);
-                if let Some(r) = handheld { cdj3000::handheld_panel(ctx, &snap, r); }
+                if let Some(pl) = &peer_layout { cdj3000::peer_panel(ctx, peer_deck.as_ref(), pl); }
             }
             None => screen::draw(ctx, &snap, &lay, view, &self.tag_list, face_ref, phone_ref, chrome, &mut touch),
         });
@@ -5270,6 +5301,29 @@ impl DeckApp {
 /// anchor (a hand adjustment moves the beats).
 type PeerWaveKey = (PathBuf, usize, u64, u64);
 
+/// Whose waveform the renderer's second slot holds: a local deck's track
+/// (by path and column count, which grows while it streams in) or a Link
+/// player's fetched detail (by address).
+#[derive(Clone, Debug, PartialEq)]
+enum PeerKey { Local(PathBuf, usize), Link(usize) }
+
+/// Where the other deck's waveform and overview go and how far along it is,
+/// for the renderer: `wave` / `over` in pixels, `main_secs` the time our
+/// enlarged waveform spans (its own is the same span).
+fn peer_frame(d: &snapshot::PeerDeck, wave: [f32; 4], over: [f32; 4], main_secs: f32) -> renderer::PeerFrame {
+    let cps = d.cols_per_s;
+    let (anchor, period, offset) = match d.grid {
+        Some((first_s, bpm, off)) if bpm > 0.0 => (first_s as f32 * cps, 60.0 / bpm * cps, off),
+        _ => (0.0, 0.0, 0.0),
+    };
+    renderer::PeerFrame {
+        wave, overview: over,
+        playhead_col: d.playhead_s as f32 * cps,
+        cols_visible: main_secs * cps,
+        beat_anchor_col: anchor, beat_period_cols: period, downbeat_offset: offset,
+    }
+}
+
 /// Dual deck: one layer's half of [`DualDeck`].
 impl DeckApp {
     /// This deck as the *other* layer's stacked strip draws it: the same
@@ -5313,6 +5367,70 @@ impl DeckApp {
             pitch: fader.abs().max(0.1),
             active_loop: None,
             label: None,
+        })
+    }
+
+    /// This deck as the other one's panel shows it (`badge` A or B).
+    fn as_peer(&self, badge: char) -> snapshot::PeerDeck {
+        let sr = self.audio.sample_rate.max(1) as f64;
+        let fader = f32::from_bits(self.fader_speed.load(Ordering::Relaxed));
+        let heard = self.heard_pos(self.audio.position.load(Ordering::Relaxed), self.audio.in_flight.load(Ordering::Relaxed));
+        snapshot::PeerDeck {
+            badge: badge.to_string(),
+            title: self.shown_title(),
+            playing: self.audio.playing.load(Ordering::Relaxed),
+            master: self.link.master.load(Ordering::Relaxed),
+            sync: self.link.sync.load(Ordering::Relaxed),
+            bpm: self.beat_grid.as_ref().map(|g| g.bpm as f32 * fader),
+            tempo_pct: (fader - 1.0) * 100.0,
+            playhead_s: heard / self.audio.channels.max(1) as f64 / sr,
+            grid: self.beat_grid.as_ref().map(|g| (g.anchor_sample as f64 / sr, g.bpm as f32, g.downbeat_offset as f32)),
+            cols_per_s: (sr / self.waveform.hop_size.max(1) as f64) as f32,
+        }
+    }
+
+    /// The Link player the panel under a handheld's screen shows when this
+    /// deck has no layer behind it: the tempo master, else the lowest-
+    /// numbered player with a track.  Its detail is fetched as the WAVEFORM
+    /// view's is, and put in the renderer's second slot once it arrives.
+    fn link_peer(&mut self) -> Option<snapshot::PeerDeck> {
+        let link = &self.link;
+        let statuses = link.peer_status.lock().ok()?.clone();
+        let me = link.player();
+        let p = wave_view_player(link).or_else(|| {
+            let mut ps: Vec<u8> = statuses.iter().filter(|(p, s)| **p != me && s.track_loaded).map(|(p, _)| *p).collect();
+            ps.sort();
+            ps.first().copied()
+        })?;
+        let st = statuses.get(&p).copied()?;
+        let ip = link.peers.lock().ok().and_then(|m| m.get(&p).copied())?;
+        let db = self.browser.db_handle();
+        let data = self.remote.waves.get(ip, me, st.track, db.clone(), remotewave::fetch_wave)?;
+        let addr = Arc::as_ptr(&data) as usize;
+        if self.link_peer_cols.as_ref().map(|c| c.0) != Some(addr) {
+            let (w, rb) = remotewave::peer_wave(&data);
+            self.link_peer_cols = Some((addr, w, rb));
+        }
+        if self.peer_key != Some(PeerKey::Link(addr)) {
+            if let (Some(r), Some((_, w, rb))) = (self.renderer.as_mut(), self.link_peer_cols.as_ref()) { r.set_peer(Some((w, rb.clone()))); }
+            self.peer_key = Some(PeerKey::Link(addr));
+        }
+        let (pos, at) = link.positions.lock().ok().and_then(|m| m.get(&p).copied())?;
+        let run = if st.playing { at.elapsed().as_secs_f64() * pos.pitch as f64 } else { 0.0 };
+        let playhead_s = self.remote.smooth_playhead(p, pos.playhead_ms as f64 / 1000.0 + run, pos.pitch as f64, st.playing);
+        let title = self.remote.infos.get(ip, me, st.track, db, remotewave::fetch_info).and_then(|d| d.meta.title.clone()).unwrap_or_default();
+        let bpm = st.bpm.filter(|b| *b > 0.0);
+        Some(snapshot::PeerDeck {
+            badge: p.to_string(),
+            title,
+            playing: st.playing,
+            master: st.master,
+            sync: false,
+            bpm: bpm.map(|b| b * pos.pitch),
+            tempo_pct: (pos.pitch - 1.0) * 100.0,
+            playhead_s,
+            grid: data.beats.first().map(|b| (b.time_ms as f64 / 1000.0, bpm.unwrap_or(b.bpm), b.beat_in_bar.saturating_sub(1) as f32)),
+            cols_per_s: opendeck_mediaserver::DETAIL_PER_SEC as f32,
         })
     }
 
@@ -5365,8 +5483,12 @@ impl DeckApp {
             r.set_waveform(&self.waveform);
             // The other deck's stem mix, if it had one, is not ours.
             r.set_detail(None);
+            // Nor its view of the other deck: ours is chosen afresh.
+            r.set_peer(None);
         }
         self.stem_wave_key = None;
+        self.peer_key = None;
+        self.handheld_panel = from.handheld_panel;
         self.apply_wave_color();
         // Not drawn while behind: start the playhead where it is heard, not
         // where it was last drawn (the smoothing would glide across).
@@ -5446,10 +5568,23 @@ impl DualDeck {
         if std::mem::take(&mut self.decks[a].flip_requested) { self.flip(); }
     }
 
-    /// Hand the layer in front the one behind, for this frame's strip.
+    /// Hand the layer in front the one behind: for a handheld's panel its
+    /// waveform in the renderer's second slot and its readouts, else this
+    /// frame's WAVEFORM strip.
     fn feed_peer(&mut self) {
         let behind = if self.active == 0 { 'B' } else { 'A' };
         let (front, back) = self.layers();
+        if front.handheld_panel {
+            let key = PeerKey::Local(back.path.clone(), back.waveform.len());
+            if front.peer_key.as_ref() != Some(&key) {
+                if let Some(r) = front.renderer.as_mut() { r.set_peer(Some((&back.waveform, back.rb_rgb.clone()))); }
+                front.peer_key = Some(key);
+            }
+            front.peer_deck = Some(back.as_peer(behind));
+            front.local_peer = None;
+            front.peer_playing = back.audio.playing.load(Ordering::Relaxed);
+            return;
+        }
         let mut view = back.peer_view();
         if let Some(v) = &mut view {
             // Its tempo as heard: the track's BPM at its fader.
@@ -6626,6 +6761,33 @@ mod dual_deck_tests {
         let x = d.peer_view().unwrap();
         assert!(!Arc::ptr_eq(&w.data, &x.data), "a new grid rebuilds the beats");
         assert_eq!(x.bpm, 125.0);
+    }
+
+    /// On a handheld's panel the layer behind is the other deck: its
+    /// readouts and its own waveform (by track) for the renderer's second
+    /// slot, and not the WAVEFORM strip as well.
+    #[test]
+    fn the_handheld_panel_gets_the_layer_behind() {
+        let mut dual = DualDeck::new(deck_with_wave(8.0), deck_with_wave(8.0));
+        dual.decks[1].beat_grid = Some(BeatGrid::new_constant(0, 125.0));
+        dual.decks[1].send(ControlEvent::PlayPause);
+        dual.decks[1].run(1.0);
+        dual.decks[0].handheld_panel = true;
+        dual.feed_peer();
+        let a = &dual.decks[0];
+        let d = a.peer_deck.as_ref().expect("the layer behind is the panel's deck");
+        assert_eq!(d.badge, "B");
+        assert!(d.playing);
+        assert!(d.playhead_s > 0.6 && d.playhead_s < 1.4, "heard at {:.2}", d.playhead_s);
+        assert_eq!(d.grid.map(|g| g.1), Some(125.0));
+        assert_eq!(a.peer_key, Some(PeerKey::Local(dual.decks[1].path.clone(), dual.decks[1].waveform.len())));
+        assert!(a.local_peer.is_none(), "not in the strip too");
+
+        // Its frame for the renderer: our span of time in its columns.
+        let f = peer_frame(d, [0.0, 0.0, 720.0, 200.0], [0.0; 4], 10.0);
+        assert!((f.cols_visible - 10.0 * d.cols_per_s).abs() < 1e-3);
+        assert!((f.playhead_col - d.playhead_s as f32 * d.cols_per_s).abs() < 1e-2);
+        assert!((f.beat_period_cols - 60.0 / 125.0 * d.cols_per_s).abs() < 1e-3);
     }
 
     /// A one-deck controller drives the layer in front: wired to layer A's

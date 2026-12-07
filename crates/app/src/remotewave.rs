@@ -147,6 +147,20 @@ impl Remote {
     }
 }
 
+/// A player's waveform as our own columns, 150 a second (one per detail
+/// entry), and its rekordbox colour detail when it sent one: what the
+/// renderer's second slot draws, the same way it draws our track.
+pub(crate) fn peer_wave(d: &WaveData) -> (opendeck_analysis::WaveformCache, Option<std::sync::Arc<crate::waveform_cpu::RbWave>>) {
+    // The blue detail carries its own 20-byte header (see the strip's
+    // BLUE-mode note in docs/design/dual-deck.md): the entries follow it.
+    let blue = if d.bytes.len() > 20 && d.bands.is_empty() && d.rgb.is_empty() { &d.bytes[20..] } else { &d.bytes[..0] };
+    let columns = opendeck_mediaserver::columns_from_detail(&d.bands, &d.rgb, blue);
+    let sr = 44_100u32;
+    let wave = opendeck_analysis::WaveformCache { columns, sample_rate: sr, hop_size: (sr / opendeck_mediaserver::DETAIL_PER_SEC) as usize };
+    let rb = (!d.rgb.is_empty()).then(|| std::sync::Arc::new(crate::waveform_cpu::RbWave { detail: d.rgb.clone(), preview: Vec::new() }));
+    (wave, rb)
+}
+
 /// The record a player sends over LINK ([`fetch_wave`]), made from this
 /// process's own analysis instead: the blobs `opendeck_mediaserver` builds to
 /// serve a track (detail, 3-band detail, colour detail, beats).  The dual
@@ -319,5 +333,28 @@ mod tests {
         assert_eq!(r.smooth_playhead(2, 42.0, 1.0, false), 42.0);
         // Another player: starts over at its packet.
         assert_eq!(r.smooth_playhead(3, 5.0, 1.0, true), 5.0);
+    }
+}
+
+#[cfg(test)]
+mod peer_wave_tests {
+    use super::*;
+
+    /// A player's detail becomes our columns, 150 a second, with its colour
+    /// detail kept for RGB mode: what the renderer's second slot draws.
+    #[test]
+    fn a_players_detail_becomes_columns_at_150_a_second() {
+        let n = 1500;   // 10 s
+        let d = WaveData {
+            bytes: vec![0; n],
+            beats: Vec::new(),
+            bands: (0..n).map(|i| [(i % 100) as u8, 30, 10]).collect(),
+            rgb: (0..n).map(|_| [3, 2, 1, 20]).collect(),
+        };
+        let (w, rb) = peer_wave(&d);
+        assert_eq!(w.columns.len(), n);
+        assert_eq!(w.sample_rate as usize / w.hop_size, 150);
+        assert!(w.columns.iter().any(|c| c[0] > 100), "bands come back on our scale");
+        assert_eq!(rb.map(|r| r.detail.len()), Some(n));
     }
 }

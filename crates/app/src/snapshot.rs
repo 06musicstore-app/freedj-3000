@@ -279,6 +279,31 @@ pub struct RemoteInfoView {
     pub badge: Option<(u8, u8)>,
 }
 
+/// The other deck, for the panel under a handheld's screen: a dual deck's
+/// layer behind or a player on Link, whichever this deck shows.  Its
+/// waveform is in the renderer (`Renderer::set_peer`); this is when and
+/// what to draw with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerDeck {
+    /// "B", or a Link player's number.
+    pub badge:      String,
+    pub title:      String,
+    pub playing:    bool,
+    pub master:     bool,
+    pub sync:       bool,
+    /// Its tempo as heard (the track's at its fader), if it has a grid.
+    pub bpm:        Option<f32>,
+    pub tempo_pct:  f32,
+    /// Where it is heard, in its track's seconds.
+    pub playhead_s: f64,
+    /// Its grid: the first beat (seconds), the track's tempo, and which beat
+    /// of the bar that first one is (0 = a downbeat).
+    pub grid:       Option<(f64, f32, f32)>,
+    /// Its waveform columns a second (ours at the deck's rate; a Link
+    /// player's detail is 150).
+    pub cols_per_s: f32,
+}
+
 /// The other player's waveform as the meter draws it.
 #[derive(Clone)]
 pub struct RemoteWaveView {
@@ -292,8 +317,8 @@ pub struct RemoteWaveView {
     /// The loop it reports as active (CDJ-3000 status), start and end in
     /// its track's seconds.
     pub active_loop: Option<(f64, f64)>,
-    /// A dual deck's other layer: what to call it on the strip ("B  Love My
-    /// House · 125.0"), so both tracks are named on screen.  None for a
+    /// A dual deck's other layer: what to call it on the strip ("B  Second
+    /// Track · 125.0"), so both tracks are named on screen.  None for a
     /// player on Link (the badge beside the slot numbers it).
     pub label: Option<String>,
 }

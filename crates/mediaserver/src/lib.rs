@@ -286,6 +286,44 @@ fn band_curve(x: f64, (ours, rb): &([u8; 21], [u8; 21])) -> u8 {
     (yl + (x - xl) * yl / xl.max(1.0)).round().clamp(0.0, 127.0) as u8
 }
 
+/// `band_curve` read backwards: a value on `to`'s scale to `from`'s
+/// (rekordbox's back to ours), linear between the percentile points, held
+/// at the top.
+fn curve_back(y: f64, (ours, rb): &([u8; 21], [u8; 21])) -> u8 {
+    if y <= rb[0] as f64 { return ours[0]; }
+    for k in 1..21 {
+        let (y0, y1) = (rb[k - 1] as f64, rb[k] as f64);
+        if y <= y1 && y1 > y0 {
+            return (ours[k - 1] as f64 + (y - y0) / (y1 - y0) * (ours[k] as f64 - ours[k - 1] as f64)).round() as u8;
+        }
+    }
+    ours[20]
+}
+
+/// Our waveform columns (`[bass, mid, high, level]`, one per 1/150 s) from
+/// a player's detail, as `three_band` / `rgb_waveforms` / `waveform_blobs`
+/// made it, run backwards: the bands from the 3-band detail (PWV7) when the
+/// player has it, else from the colour detail (PWV5); the level from the
+/// colour detail's height, else the blue detail's (5 bits).  What lets a
+/// Link player's track be drawn by the same waveform renderer as our own.
+pub fn columns_from_detail(bands: &[[u8; 3]], rgb: &[[u8; 4]], blue: &[u8]) -> Vec<[u8; 4]> {
+    let n = bands.len().max(rgb.len()).max(blue.len());
+    (0..n).map(|i| {
+        let rgb_at = rgb.get(i);
+        let [b, m, h] = match (bands.get(i), rgb_at) {
+            (Some(&[l, md, hi]), _) => [curve_back(l as f64, &BAND_DETAIL[0]), curve_back(md as f64, &BAND_DETAIL[1]), curve_back(hi as f64, &BAND_DETAIL[2])],
+            (None, Some(&[r, g, bl, _])) => [curve_back(r as f64, &RGB_FIT[0]), curve_back(g as f64, &RGB_FIT[1]), curve_back(bl as f64, &RGB_FIT[2])],
+            (None, None) => [0, 0, 0],
+        };
+        let level = match (rgb_at, blue.get(i)) {
+            (Some(&[_, _, _, ht]), _) => curve_back(ht as f64, &(RMS_DETAIL, RGB_H)),
+            (None, Some(&v)) => ((v & 31) as u32 * 255 / 31) as u8,
+            _ => b.max(m).max(h),
+        };
+        [b, m, h, level]
+    }).collect()
+}
+
 /// 3-band waveforms as a CDJ-3000 reads them from a `.2EX` file: the 1,200-
 /// column preview (PWV6) and the 150-a-second detail (PWV7), 3 bytes per
 /// entry in the order low, mid, high (as rekordbox writes them; the order
@@ -776,5 +814,43 @@ mod tests {
         drop(l);
         assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod detail_back_tests {
+    use super::*;
+
+    /// A track's columns served as a player's detail and read back come out
+    /// close to where they started: a Link player's waveform drawn by our
+    /// renderer looks like ours drawn by it.
+    #[test]
+    fn detail_read_back_is_close_to_the_columns_it_was_made_from() {
+        let sr = 44_100u32;
+        let hop = sr as usize / DETAIL_PER_SEC as usize;   // one column per detail entry
+        let cols: Vec<[u8; 4]> = (0..3000).map(|i| {
+            let t = i as f32 / 150.0;
+            let env = ((t * 2.0).sin().abs() * 200.0) as u8;
+            // Levels on the scale real columns have (the curves top out at 66).
+            [env, env / 3 + 20, env / 6 + 5, env / 3]
+        }).collect();
+        let wave = WaveformCache { columns: cols.clone(), sample_rate: sr, hop_size: hop };
+        let frames = (cols.len() * hop) as u64;
+        let (_, detail) = three_band(&wave, frames, sr);
+        let (_, rgb) = rgb_waveforms(&wave, frames, sr);
+        let bands: Vec<[u8; 3]> = detail.chunks_exact(3).map(|e| [e[0], e[1], e[2]]).collect();
+        let rgb: Vec<[u8; 4]> = rgb.chunks_exact(2).map(|e| { let v = u16::from_be_bytes([e[0], e[1]]); [(v >> 13 & 7) as u8, (v >> 10 & 7) as u8, (v >> 7 & 7) as u8, (v >> 2 & 31) as u8] }).collect();
+        let back = columns_from_detail(&bands, &rgb, &[]);
+        assert!((back.len() as i64 - cols.len() as i64).abs() <= 2, "{} entries for {} columns", back.len(), cols.len());
+        // three_band reads each column half an FFT window on: compare with that lag.
+        let lag = opendeck_analysis::waveform::FFT_SIZE / 2 / hop;
+        let err = |b: usize| -> f64 {
+            let n = back.len().min(cols.len()).saturating_sub(lag + 1);
+            (0..n).map(|i| (back[i][b] as f64 - cols[i.saturating_sub(lag)][b] as f64).abs()).sum::<f64>() / n as f64
+        };
+        assert!(err(0) < 12.0, "bass off by {:.1} on average", err(0));
+        assert!(err(1) < 12.0, "mid off by {:.1}", err(1));
+        // The level comes back through rekordbox's 5-bit height: coarser.
+        assert!(err(3) < 6.0, "level off by {:.1}", err(3));
     }
 }
