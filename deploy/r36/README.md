@@ -50,3 +50,28 @@ PortMaster images have.
 
 The analogue sticks do nothing yet (a stick as the jog wheel is the obvious
 next step).
+
+## Before the device: ArkOS in a container
+
+The device's own system can run the build on an x86 box: unpack an ArkOS
+image's root partition (`debugfs -R "rdump / rootfs"`), `docker import` it
+as an arm64 image (binfmt qemu-user runs it), and run the binary inside with
+`SDL_VIDEODRIVER=offscreen` (ArkOS's SDL has no `dummy`). Checked on ArkOS
+2.0 (07312025, Ubuntu 19.10, glibc 2.30, SDL 2.30.10): the deck loads,
+analyses, plays and draws at 720×720. SDL's software renderer garbles some
+glyphs there (E → F); the device draws through GLES.
+
+`examples/rt_budget` is the instrument for what runs in real time: decode,
+the three key-lock engines and one HTDemucs stems chunk, each against the
+audio it makes, with peak memory. Under qemu only the memory and "it runs"
+columns count. ArkOS container, 4 CPUs, 800 MB cap: everything runs; a
+stems chunk peaks at 648 MB with the model loaded (fits, but leaves little
+next to a playing deck on a 1 GB unit). On the device:
+
+```sh
+./rt_budget track.mp3 htdemucs.safetensors      # OPENDECK_RT_SECS=30 by default
+```
+
+Expected there, from the Pi measurements (to be replaced by the device's):
+WSOLA and Bungee in real time with room, Rubber Band R3 not, and stems at
+about a fifth of real time (a background split, not ahead of the playhead).

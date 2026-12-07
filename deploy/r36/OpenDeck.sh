@@ -1,6 +1,7 @@
 #!/bin/bash
 # OpenDeck on an RK3326 handheld (R36S, R36 Ultra and kin), launched from
-# the Ports menu as a PortMaster port.  Goes in ports/ next to the opendeck/
+# the Ports menu (EmulationStation runs any script in ports/; PortMaster is
+# used when present, not needed).  Goes in ports/ next to the opendeck/
 # folder that holds the binary (deploy/r36/package.sh makes both).
 #
 # Music: ports/opendeck/music/, or /roms/music if that exists.
@@ -22,7 +23,14 @@ GAMEDIR="/$directory/ports/opendeck"
 cd "$GAMEDIR" || exit 1
 mkdir -p music
 
-[ -n "$sdl_controllerconfig" ] && export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+# The pad's layout: PortMaster's when it is installed, else our own copy of
+# the RK3326 handhelds' lines (from ArkOS 2.0, Nintendo layout: A is the
+# right-hand face button).  PortMaster is optional.
+if [ -z "$sdl_controllerconfig" ]; then
+  sdl_controllerconfig="190000004b4800000111000000010000,retrogame_joypad,a:b1,b:b0,x:b2,y:b3,back:b8,start:b9,rightstick:b12,leftstick:b11,dpleft:b15,dpdown:b14,dpright:b16,dpup:b13,leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,righttrigger:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,
+190000004b4800000011000000010000,GO-Super Gamepad,x:b2,a:b1,b:b0,y:b3,back:b12,start:b13,dpleft:b10,dpdown:b9,dpright:b11,dpup:b8,leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,righttrigger:b7,leftstick:b14,rightstick:b15,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
+fi
+export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-KMSDRM}
 export HOME="$GAMEDIR"                       # settings + analysis cache stay in the port folder
 

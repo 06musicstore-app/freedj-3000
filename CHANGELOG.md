@@ -13,6 +13,10 @@ All notable changes to this project will be documented in this file.
   the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
   table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
   `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
+- `examples/rt_budget`: what runs in real time on a board: decode, each
+  key-lock engine and one HTDemucs stems chunk against the audio they make,
+  with peak memory. The R36 launcher no longer needs PortMaster: it carries
+  the RK3326 pads' SDL mapping itself.
 - **Dual deck** (experimental): `opendeck a.mp3 --deck-b b.mp3` puts two
   whole decks behind one screen. The layer with the screen has the main
   waveform, and the screen's controls and jog drive it; the other plays on and
