@@ -24,6 +24,7 @@ pub use settings::Store;
 mod browser;
 mod dbsession;
 mod framehost;
+mod gamepad;
 mod follow;
 pub mod chrome;
 mod cpumeter;
@@ -3871,6 +3872,18 @@ impl DeckApp {
             self.request_redraw();
         }
         false
+    }
+
+    /// A handheld's button (gamepad.rs), both edges; true = quit.  The
+    /// button becomes the key that does the same thing on this screen.
+    pub(crate) fn pad_input(&mut self, b: gamepad::Button, pressed: bool) -> bool {
+        let list = matches!(self.screen_mode, ScreenMode::Browse | ScreenMode::TagList | ScreenMode::Menu
+                                            | ScreenMode::Source | ScreenMode::History);
+        match gamepad::action(b, list, self.shift_held) {
+            gamepad::Action::Quit => pressed,
+            gamepad::Action::Key(k) => self.key_input(k, pressed, false),
+            gamepad::Action::Nothing => false,
+        }
     }
 
     fn request_redraw(&self) { if let Some(h) = &self.host { h.request_redraw(); } }
@@ -8404,6 +8417,46 @@ mod keyboard_tests {
         }
         fn playing(&self) -> bool { self.audio.playing.load(Ordering::Relaxed) }
         fn tempo(&self) -> f32 { f32::from_bits(self.fader_speed.load(Ordering::Relaxed)) }
+    }
+
+    /// The handheld's buttons, end to end: B plays and pauses, A is the
+    /// momentary CUE, the D-pad bends tempo while playing and moves the
+    /// cursor in BROWSE, where B goes back; SELECT + START quits.
+    #[test]
+    fn a_handheld_pad_plays_cues_bends_and_browses() {
+        use gamepad::Button as P;
+        let mut d = deck(20.0);
+        let tap = |d: &mut DeckApp, b: P| { let q = d.pad_input(b, true); d.pad_input(b, false); d.flush(); q };
+        tap(&mut d, P::B);
+        assert!(d.playing(), "B = PLAY");
+        d.run(0.2);
+        tap(&mut d, P::B);
+        assert!(!d.playing(), "B again = PAUSE");
+
+        d.pad_input(P::A, true); d.flush();
+        assert!(d.playing(), "A held at the cue previews");
+        d.run(0.2);
+        d.pad_input(P::A, false); d.flush();
+        d.run(0.1);
+        assert!(!d.playing(), "A let go: back to the cue");
+
+        let t0 = d.tempo();
+        tap(&mut d, P::Up);
+        assert!((d.tempo() - t0 - 0.01).abs() < 1e-4, "D-pad up = +1 %: {} -> {}", t0, d.tempo());
+
+        tap(&mut d, P::X);
+        assert_eq!(d.screen_mode, ScreenMode::Browse, "X = BROWSE");
+        let before = d.events.len();
+        assert!(!d.pad_input(P::Down, true));
+        assert!(matches!(d.events.last(), Some(Event::Deck(ControlEvent::BrowseEncoderDelta { delta: 1 }))),
+                "in a list the D-pad moves the cursor ({} -> {} events)", before, d.events.len());
+        d.pad_input(P::Down, false); d.flush();
+        assert!((d.tempo() - t0 - 0.01).abs() < 1e-4, "and does not touch the tempo");
+
+        d.pad_input(P::Select, true);
+        assert!(d.pad_input(P::Start, true), "SELECT + START quits");
+        d.pad_input(P::Select, false);
+        assert!(!d.pad_input(P::Start, true), "START alone does not");
     }
 
     #[test]

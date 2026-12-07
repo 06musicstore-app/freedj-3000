@@ -116,6 +116,14 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
     let xs = renderer.fill.map_or(1.0, |f| f.xs);
     crate::renderer::set_squeeze_x(xs);
     log::info!("window {}x{} px, scale {:.2}", pw, ph, ppp);
+    // A handheld's buttons (gamepad.rs).  SDL opens each pad as it
+    // appears (ControllerDeviceAdded fires for those present at start too)
+    // and knows its layout from its database, extended by
+    // SDL_GAMECONTROLLERCONFIG (PortMaster sets it per device).
+    let pads = sdl.game_controller().map_err(|e| log::warn!("SDL game controllers: {e}")).ok();
+    let mut open_pads: Vec<sdl2::controller::GameController> = Vec::new();
+    // L2 / R2 are analogue triggers to SDL: a press is crossing half way.
+    let mut triggers = [false; 2];
     let pump = sdl.event_pump().map_err(|e| anyhow!("SDL event pump: {e}"))?;
 
     // On a one-core board the render loop and the audio threads share the
@@ -161,6 +169,25 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
                     if let Some(code) = keycode(*sc) { if app.key_input(code, false, false) { quit = true; } }
                 }
                 SdlEvent::Window { win_event: WindowEvent::SizeChanged(..) | WindowEvent::Resized(..), .. } => resized = true,
+                SdlEvent::ControllerDeviceAdded { which, .. } => {
+                    if let Some(gc) = pads.as_ref().and_then(|p| p.open(*which).map_err(|e| log::warn!("pad {which}: {e}")).ok()) {
+                        log::info!("pad: {}", gc.name());
+                        open_pads.push(gc);
+                    }
+                }
+                SdlEvent::ControllerAxisMotion { axis: axis @ (sdl2::controller::Axis::TriggerLeft | sdl2::controller::Axis::TriggerRight), value, .. } => {
+                    let (i, b) = if *axis == sdl2::controller::Axis::TriggerLeft { (0, crate::gamepad::Button::L2) } else { (1, crate::gamepad::Button::R2) };
+                    let down = *value > i16::MAX / 2;
+                    if down != triggers[i] {
+                        triggers[i] = down;
+                        if app.pad_input(b, down) { quit = true; }
+                    }
+                }
+                SdlEvent::ControllerDeviceRemoved { which, .. } => open_pads.retain(|g| g.instance_id() != *which),
+                SdlEvent::ControllerButtonDown { button, .. } | SdlEvent::ControllerButtonUp { button, .. } => {
+                    let pressed = matches!(ev, SdlEvent::ControllerButtonDown { .. });
+                    if let Some(b) = pad_button(*button) { if app.pad_input(b, pressed) { quit = true; } }
+                }
                 _ => {}
             }
             if let Some(Host::Sdl(h)) = app.host.as_mut() { h.translate(&ev); }
@@ -194,6 +221,20 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// SDL's standard pad buttons as gamepad.rs names them.
+fn pad_button(b: sdl2::controller::Button) -> Option<crate::gamepad::Button> {
+    use crate::gamepad::Button as P;
+    use sdl2::controller::Button as S;
+    Some(match b {
+        S::A => P::A, S::B => P::B, S::X => P::X, S::Y => P::Y,
+        S::DPadUp => P::Up, S::DPadDown => P::Down, S::DPadLeft => P::Left, S::DPadRight => P::Right,
+        S::LeftShoulder => P::L1, S::RightShoulder => P::R1,
+        S::LeftStick => P::L3, S::RightStick => P::R3,
+        S::Back => P::Select, S::Start => P::Start, S::Guide => P::Guide,
+        _ => return None,
+    })
 }
 
 /// This thread's CPU time, to tell work from waiting in the instrument.

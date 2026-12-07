@@ -64,9 +64,12 @@ pub const SCREEN_ASPECT: Vec2 = Vec2::new(1280.0, 720.0);
 
 /// Running on a CDJ-3000 (or cdj3k-emu) with its real panel: draw the bare
 /// 1280 x 720 screen, no drawn keys. The panel is the sub-CPU device that
-/// `OPENDECK_SUBUCOM` names (surface/subucom.rs).
+/// `OPENDECK_SUBUCOM` names (surface/subucom.rs).  `OPENDECK_BARE_SCREEN=1`
+/// asks for the same screen where the controls are buttons, not drawn keys
+/// (a handheld).
 pub fn bare_screen() -> bool {
     std::env::var_os("OPENDECK_SUBUCOM").is_some_and(|v| !v.is_empty())
+        || std::env::var("OPENDECK_BARE_SCREEN").as_deref() == Ok("1")
 }
 
 /// How long a press must last to count as a long press (MENU → LOAD

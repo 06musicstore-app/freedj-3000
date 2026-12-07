@@ -9,6 +9,9 @@
 #     aarch64  64-bit Pi OS (Pi 3/4/5, Zero 2 W)        — default
 #     armv6    32-bit Pi OS on a Pi Zero W / Pi 1; needs target/pi-sysroot
 #              from sysroot-from-pi.sh first
+#     r36      RK3326 handhelds (R36S, R36 Ultra): aarch64 against glibc
+#              2.31 for ArkOS and kin, SDL renderer only (no stems: 1 GB RAM);
+#              output in target/r36/ so it never overwrites the Pi build
 #
 # The repo is bind-mounted, and so is the host's cargo download cache
 # (~/.cargo/registry + git), so nothing is fetched twice and the git
@@ -22,15 +25,21 @@ case "$arch" in
   armv6)   IMG=opendeck-cross-armv6;   DF=Dockerfile.armv6; TARGET=arm-unknown-linux-gnueabihf; STRIP=arm-linux-gnueabihf-strip
            FEATURES=renderer-sdl
            [ -d target/pi-sysroot/usr/lib ] || { echo "no target/pi-sysroot — run deploy/pi/cross/sysroot-from-pi.sh <pi-host> first" >&2; exit 1; } ;;
-  *) echo "unknown arch $arch (aarch64|armv6)" >&2; exit 2 ;;
+  r36)     IMG=opendeck-cross-r36;     DF=Dockerfile.r36;   TARGET=aarch64-unknown-linux-gnu; STRIP=aarch64-linux-gnu-strip
+           FEATURES=renderer-sdl; export CARGO_TARGET_DIR_OVERRIDE=/work/target/r36 ;;
+  *) echo "unknown arch $arch (aarch64|armv6|r36)" >&2; exit 2 ;;
 esac
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -t "$IMG" -f "deploy/pi/cross/$DF" deploy/pi/cross
 mkdir -p ~/.cargo/registry ~/.cargo/git
 run() { docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
           ${OPENDECK_VERSION:+-e OPENDECK_VERSION="$OPENDECK_VERSION"} \
+          ${CARGO_TARGET_DIR_OVERRIDE:+-e CARGO_TARGET_DIR="$CARGO_TARGET_DIR_OVERRIDE"} \
           -v "$PWD":/work \
           -v "$HOME/.cargo/registry":/cargo-home/registry -v "$HOME/.cargo/git":/cargo-home/git \
           "$IMG" "$@"; }
 run cargo build --release -p opendeck-app --features "$FEATURES" --target "$TARGET" "$@"
-run "$STRIP" -o "target/$TARGET/release/opendeck-stripped" "target/$TARGET/release/opendeck"
-ls -la "target/$TARGET/release/opendeck" "target/$TARGET/release/opendeck-stripped"
+out=target; [ "$arch" = r36 ] && out=target/r36
+run "$STRIP" -o "$out/$TARGET/release/opendeck-stripped" "$out/$TARGET/release/opendeck"
+ls -la "$out/$TARGET/release/opendeck" "$out/$TARGET/release/opendeck-stripped"
+# The newest glibc symbol version the binary asks for: the oldest system it runs on.
+run sh -c "aarch64-linux-gnu-objdump -T $out/$TARGET/release/opendeck-stripped 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1" || true

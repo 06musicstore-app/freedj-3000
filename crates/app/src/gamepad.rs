@@ -1,0 +1,86 @@
+//! A handheld's buttons as the deck's keys (the R36-class handhelds: D-pad,
+//! A/B/X/Y, L1/R1/L2/R2, SELECT/START, stick clicks; no keyboard, no touch).
+//!
+//! The backend (SDL's game-controller layer, which knows each pad's layout
+//! from its mapping database) reports buttons by their standard names; here
+//! each becomes the desktop key that does the same thing, so a button and its
+//! key can never drift apart.  Two contexts:
+//!
+//! | button | playing screen | list screens (BROWSE, MENU, …) |
+//! |---|---|---|
+//! | A | CUE (held = preview) | load / enter |
+//! | B | PLAY / PAUSE | back |
+//! | X | BROWSE | BROWSE (toggle off) |
+//! | Y | SYNC | — |
+//! | D-pad ▲ / ▼ | tempo ±1 % | move the cursor |
+//! | D-pad ◀ / ▶ | jog nudge | back / enter |
+//! | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: the value) | |
+//! | L2 / R2 | memory CALL ◀ / ▶ | |
+//! | L3 / R3 | zoom in / out | |
+//! | SELECT | held = SHIFT | |
+//! | START | MENU; SELECT + START quits | |
+
+use winit::keyboard::KeyCode;
+
+/// A pad button by its standard (Xbox-layout) name; the backend maps the
+/// physical pad onto these.  On the R36 family A is the right-hand face
+/// button and B the bottom one, as SDL's database lays them out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    A, B, X, Y,
+    Up, Down, Left, Right,
+    L1, R1, L2, R2, L3, R3,
+    Select, Start, Guide,
+}
+
+/// What a button means: a key (both edges pass through, so CUE stays
+/// momentary), or quit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action { Key(KeyCode), Quit, Nothing }
+
+/// The key a button stands for.  `list` = a list screen has the deck (the
+/// D-pad and B navigate); `select_held` = SELECT is down (START then quits).
+pub fn action(b: Button, list: bool, select_held: bool) -> Action {
+    use Button as P;
+    use KeyCode as K;
+    let k = match b {
+        P::Start if select_held => return Action::Quit,
+        P::Guide  => return Action::Quit,
+        P::A      => K::Enter,
+        P::B      => if list { K::Backspace } else { K::Space },
+        P::X      => K::KeyB,
+        P::Y      => if list { return Action::Nothing } else { K::KeyY },
+        P::Up     => if list { K::ArrowUp }   else { K::Equal },
+        P::Down   => if list { K::ArrowDown } else { K::Minus },
+        P::Left   => if list { K::Backspace } else { K::Comma },
+        P::Right  => if list { K::Enter }     else { K::Period },
+        P::L1     => K::KeyW,
+        P::R1     => K::KeyE,
+        P::L2     => K::BracketLeft,
+        P::R2     => K::BracketRight,
+        P::L3     => K::KeyZ,
+        P::R3     => K::KeyX,
+        P::Select => K::ShiftLeft,
+        P::Start  => K::KeyU,
+    };
+    Action::Key(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dpad_navigates_lists_and_bends_tempo_when_playing() {
+        assert_eq!(action(Button::Down, true, false), Action::Key(KeyCode::ArrowDown));
+        assert_eq!(action(Button::Down, false, false), Action::Key(KeyCode::Minus));
+        assert_eq!(action(Button::B, true, false), Action::Key(KeyCode::Backspace));
+        assert_eq!(action(Button::B, false, false), Action::Key(KeyCode::Space));
+    }
+
+    #[test]
+    fn select_and_start_quit_start_alone_is_menu() {
+        assert_eq!(action(Button::Start, false, true), Action::Quit);
+        assert_eq!(action(Button::Start, false, false), Action::Key(KeyCode::KeyU));
+    }
+}

@@ -1,0 +1,45 @@
+# Cross-build OpenDeck for the RK3326 handhelds (R36S / R36 Ultra and kin:
+# ArkOS, dArkOS, ROCKNIX, the stock EmuELEC images) from an x86 box.
+#
+# Same aarch64 target as the Pi build, but linked against Debian 11's glibc
+# (2.31) instead of 12's, because the handheld images are older than Pi OS
+# Bookworm (ArkOS is Ubuntu 19.10).  `tools/ci`-style check after the build:
+# build.sh prints the newest GLIBC symbol version the binary needs.
+#
+# SDL2 comes from the device at run time (its build has the KMSDRM + Mali
+# driver set up for that panel).  Debian 11's SDL is 2.0.14, older than the
+# 2.0.18 SDL_RenderGeometry the renderer needs, so a stock SDL 2.26 is built
+# here to link against only; it is not shipped.
+#
+#   deploy/pi/cross/build.sh r36   # → target/aarch64-unknown-linux-gnu/release/opendeck (glibc 2.31)
+FROM debian:bullseye
+ARG SDL_VERSION=2.26.5
+RUN dpkg --add-architecture arm64 \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl cmake make pkg-config \
+      gcc g++ libc6-dev \
+      g++-aarch64-linux-gnu libasound2-dev:arm64 \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL2-${SDL_VERSION}.tar.gz" | tar -xz -C /tmp \
+ && cmake -S /tmp/SDL2-${SDL_VERSION} -B /tmp/sdl-build \
+      -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+      -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_INSTALL_PREFIX=/opt/sdl-aarch64 \
+      -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF \
+      -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF -DSDL_PULSEAUDIO=OFF -DSDL_PIPEWIRE=OFF \
+ && cmake --build /tmp/sdl-build -j"$(nproc)" && cmake --install /tmp/sdl-build \
+ && rm -rf /tmp/SDL2-${SDL_VERSION} /tmp/sdl-build
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component rustfmt,clippy \
+ && rustup target add aarch64-unknown-linux-gnu \
+ && chmod -R a+rwX /usr/local/rustup /usr/local/cargo
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-L /opt/sdl-aarch64/lib" \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+    CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+    AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/opt/sdl-aarch64/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig \
+    CARGO_HOME=/cargo-home \
+    RUSTUP_AUTO_INSTALL=0
+WORKDIR /work
