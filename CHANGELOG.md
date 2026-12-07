@@ -13,6 +13,14 @@ All notable changes to this project will be documented in this file.
   the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
   table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
   `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
+- **Dual deck on handhelds and on Link**: the dual deck runs on the SDL
+  renderer (`OPENDECK_RENDERER=sdl … --deck-b`), flipped by TAB or the pad's
+  left-stick click. Its two Link players now share one socket per port, so
+  a peer's unicast (status, master handoff, media query) reaches both
+  instead of whichever the kernel picked, and one media server serves both
+  layers' tracks (B's was not served before). Controllers mapped to deck A
+  follow the layer in front. One deck is unchanged: the shared sockets and
+  library exist only in dual mode.
 - **Handheld screen**: on a panel taller than 16:9 (the R36 Ultra's 720×720,
   the R36S's 640×480) the bare CDJ-3000 screen goes across the top at the
   panel's width and the space below shows its time, BPM and tempo at a size

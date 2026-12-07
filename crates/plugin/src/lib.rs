@@ -324,6 +324,7 @@ impl OpenDeck {
             follow,
             // The host's output: no sound card of its own.
             audio_device: None,
+            second_layer: false,
         };
         match DeckHost::get() {
             Ok(h) => { h.add(id, cfg); self.deck = Some((id, number)); log::info!("plugin: deck {id} (No. {number}) starting"); }

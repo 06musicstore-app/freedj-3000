@@ -44,7 +44,11 @@ use winit::keyboard::KeyCode;
 // ── Event loop ────────────────────────────────────────────────────────────────
 
 /// Run the deck under SDL until the window closes, Q/Esc, or a capture exits.
-pub fn run(app: &mut DeckApp) -> Result<()> {
+/// `layers` is one deck, or a dual deck's two (the screen goes to the front
+/// one; TAB or the pad's flip button moves it).
+pub fn run(layers: &mut dyn crate::Layers) -> Result<()> {
+    let dual = layers.is_dual();
+    let app = layers.front();
     // KMSDRM / software hints are the user's call through SDL's own env
     // (SDL_VIDEODRIVER, SDL_RENDER_DRIVER); nothing is forced here.
     let sdl   = sdl2::init().map_err(|e| anyhow!("SDL init: {e}"))?;
@@ -160,16 +164,23 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
     app.apply_wave_color();
 
     loop {
+        // The layer behind: its queue, loads and DVS; a flip it asked for.
+        layers.between_frames();
+        let mut flip = false;
+        let mut quit = false;
+        let mut resized = false;
+        {
+        let app = layers.front();
         // ── Events ───────────────────────────────────────────────────────
         let pending: Vec<SdlEvent> = match app.host.as_mut() {
             Some(Host::Sdl(h)) => h.pump.poll_iter().collect(),
             _ => Vec::new(),
         };
-        let mut quit = false;
-        let mut resized = false;
         for ev in pending {
             match &ev {
                 SdlEvent::Quit { .. } => quit = true,
+                // A dual deck's flip (TAB, as on the winit window).
+                SdlEvent::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. } if dual => { flip = true; continue; }
                 SdlEvent::KeyDown { scancode: Some(sc), repeat, .. } => {
                     if let Some(code) = keycode(*sc) { if app.key_input(code, true, *repeat) { quit = true; } }
                 }
@@ -203,7 +214,6 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
             }
             if let Some(Host::Sdl(h)) = app.host.as_mut() { h.translate(&ev); }
         }
-        if quit { break; }
         if resized {
             // The canvas is the truth for the pixel size; the host caches it.
             let px = app.renderer.as_mut().map(|r| { r.resize(0, 0); r.surface_size() });
@@ -211,8 +221,13 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
                 if px.0 > 0 && px.1 > 0 { h.size_px = px; }
             }
         }
+        }
+        if quit { break; }
+        if flip { layers.flip(); }
 
         // ── Frame ────────────────────────────────────────────────────────
+        layers.before_frame();
+        let app = layers.front();
         app.render_frame();
         if app.exit_after_capture { break; }
 
@@ -224,6 +239,12 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
             _ if max_fps.is_some() => max_fps.map(|f| Duration::from_secs_f32(1.0 / f)),
             _ if !vsync        => Some(app.refresh_interval),
             _                  => None,
+        };
+        // A layer behind has no window to wake the loop for it: never
+        // sleep past its tick.
+        let period = match (period, dual) {
+            (Some(p), true) => Some(p.min(Duration::from_millis(50))),
+            (p, _) => p,
         };
         if let Some(period) = period {
             let due = app.last_render + period;

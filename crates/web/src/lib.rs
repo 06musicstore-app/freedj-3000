@@ -117,6 +117,7 @@ pub fn start() {
         host: None,
         follow: None,
         audio_device: None,
+        second_layer: false,
     };
     let events: EventSlot = Arc::new(Mutex::new(None));
     EVENTS.with(|e| *e.borrow_mut() = Some(Arc::clone(&events)));

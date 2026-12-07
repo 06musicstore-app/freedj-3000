@@ -34,6 +34,10 @@ PortMaster images have.
   Cortex-A35 cores).
 - DJ Link over Wi-Fi, where the image brings Wi-Fi up.
 
+Two decks: add `--deck-b <track>` to the `./opendeck` line in
+`OpenDeck.sh`. The left-stick click flips which deck has the screen; the
+other plays on in the strip above the main waveform.
+
 ## Buttons
 
 | button | playing screen | lists (BROWSE, MENU, …) |
@@ -46,7 +50,8 @@ PortMaster images have.
 | D-pad ◀ / ▶ | jog nudge | back / enter |
 | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: change the value) | |
 | L2 / R2 | memory cue CALL ◀ / ▶ | |
-| L3 / R3 | zoom in / out | |
+| L3 (click the left stick) | dual deck: flip layers | |
+| R3 | zoom in (SELECT held: out) | |
 | SELECT | SHIFT while held | |
 | START | MENU | |
 | SELECT + START | quit | |

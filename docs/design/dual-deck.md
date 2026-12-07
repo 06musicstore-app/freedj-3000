@@ -65,23 +65,42 @@ Each layer is a full Link player with its own number (as Denon's dual-layer
 decks are). Both default to AUTO and the claim logic separates them (4 and 5
 in testing, about 8 s after start); `--player N` gives A its number and B the
 next. That is the right model: a DJM can put the layers on two channels, which
-is what dual output is for. Today it is right only for broadcast traffic:
+is what dual output is for.
 
-1. **Unicast reaches one layer.** Both layers bind the same Link ports, so a
-   peer's unicast to our address (status, a master handoff) lands on
-   whichever socket the kernel picks. Fix: one Link stack per process that
-   demultiplexes by player number.
-2. **One media server per address.** A holds TCP 12523, so B's loaded track
-   is not served (`no dbserver for the loaded track`). Fix: both layers
-   register their tracks in one shared server.
+1. **One socket per port** (`prodj::share_ports`, called by `run_dual`
+   only). Bound separately, a peer's unicast to our address (a CDJ-3000's
+   status, a master handoff, a media query) reached whichever layer's socket
+   the kernel picked. Now layer A's listener owns each port's socket and
+   hands every packet to both layers' handlers, which already tell their own
+   traffic from the other's by player number and sender port (as two
+   OpenDecks on one machine do). With one deck `share_ports` is never called
+   and `prodj::spawn` is the per-player listener it always was. Test:
+   `prodj::shared_port_tests`; live, a single-deck peer on `lo` and the dual
+   deck each saw the other's players (4, 5 and 1).
+2. **One media server per address.** Layer A's dbserver/NFS library is
+   shared with B (`DUAL_LIBRARY`, set before B is built so B's first load is
+   served too); B starts no server of its own (`Config::second_layer`). Both
+   loaded tracks are rows in it. Caveat: the dbserver's MENU_AVAILABLE reply
+   names layer A's player number for either.
 3. Two of the four usual player numbers go to one box.
 
 ## Not yet
 
-- MIDI controllers drive layer A only; a layer button should move them with
-  the screen as the script does (`OPENDECK_SCRIPT` `layer`).
+- Controllers: those mapped to deck A follow the screen (`DualDeck::
+  route_controls`: A's Deck/Ui events go to B while B is in front);
+  controls mapped to deck B (a two-deck controller's B side) still drive B.
+  Their LEDs show the deck they are wired to, not the front one.
 - The layer behind does not show its loop in the strip (`active_loop`).
 - On the iPad and phone there is no TAB; a touch control is needed.
+
+## On the SDL renderer (handhelds)
+
+`sdl_backend::run` drives a `Layers`: one deck, or the `DualDeck`.
+`take_screen` moves an SDL host (its event pump, canvas and egui state) as
+it moves a winit window. TAB flips, and on a game controller the left-stick
+click (L3) does; the loop never sleeps past 50 ms so the layer behind gets
+its tick. Under `OPENDECK_BARE_SCREEN` on a square panel the layer behind
+is in the WAVEFORM strip and the readouts below are the front layer's.
 
 ## Found on the way
 

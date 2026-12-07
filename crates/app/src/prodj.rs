@@ -761,7 +761,54 @@ impl ProDjHandle {
     }
 }
 
-fn spawn(name: &str, port: u16, sock: UdpSocket, mut f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
+// ── One socket per port for several players in one process ─────────────────
+//
+// A dual deck is two Link players behind one address.  Each binding the
+// ports itself (SO_REUSEPORT), a broadcast reaches both, but a peer's
+// unicast to our address (a CDJ-3000's status, a master handoff, a media
+// query) lands on whichever socket the kernel picks: half the time the
+// wrong player.  With `share_ports` on, the first player's listener owns the
+// socket and every packet goes to every player's handler; each handler
+// already tells its own traffic from the other's by player number and
+// sender port, as it does for a second OpenDeck on the same machine.
+// Off (one deck), `spawn` is exactly the per-player listener it always was.
+
+type Handler = Box<dyn FnMut(&[u8], SocketAddr) + Send>;
+static SHARE_PORTS: AtomicBool = AtomicBool::new(false);
+static HUB: Mutex<Vec<(u16, Arc<Mutex<Vec<Handler>>>)>> = Mutex::new(Vec::new());
+
+/// Several Link players in this process (the dual deck): one listening
+/// socket per port, its packets handed to all of them.  Call before the
+/// players start.
+pub fn share_ports() { SHARE_PORTS.store(true, Ordering::Relaxed); }
+
+/// The handlers a shared port's packets go to; None (and the handler kept)
+/// when the port already has a listener, Some for the first player, whose
+/// listener thread is to call them all.
+fn join_hub(port: u16, f: Handler) -> Option<Arc<Mutex<Vec<Handler>>>> {
+    let mut hub = HUB.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, hs)) = hub.iter().find(|(p, _)| *p == port) {
+        hs.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+        return None;
+    }
+    let hs = Arc::new(Mutex::new(vec![f]));
+    hub.push((port, Arc::clone(&hs)));
+    Some(hs)
+}
+
+fn spawn(name: &str, port: u16, sock: UdpSocket, f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
+    if SHARE_PORTS.load(Ordering::Relaxed) {
+        return match join_hub(port, Box::new(f)) {
+            // Later players: the first one's listener calls them; this
+            // socket is not needed (dropping it unbinds it).
+            None => { drop(sock); log::info!("ProDJ Link: port {port} shared with this process's other player"); thread::Builder::new().name(format!("{name}-shared")).spawn(|| {}).ok() }
+            Some(hs) => listen_loop(name, port, sock, move |d, a| for h in hs.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() { h(d, a) }),
+        };
+    }
+    listen_loop(name, port, sock, f)
+}
+
+fn listen_loop(name: &str, port: u16, sock: UdpSocket, mut f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name(name.into())
         .spawn(move || {
@@ -3067,5 +3114,33 @@ mod sender_tests {
             (b"short".to_vec(), SocketAddr::from((XDJ, PORT_STATUS))),
         ]);
         assert!(status_replies(&LinkState::new(ME), b"s", b"l").is_empty(), "nobody to tell");
+    }
+}
+
+#[cfg(test)]
+mod shared_port_tests {
+    use super::*;
+
+    /// Two players in one process: a unicast to our address reaches both
+    /// through the one shared socket (bound separately, the kernel would
+    /// hand it to one of them).  `join_hub` without `share_ports`, so the
+    /// one-deck listeners in the other tests are untouched.
+    #[test]
+    fn a_unicast_reaches_both_players_on_a_shared_port() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100))).ok();
+        let port = sock.local_addr().unwrap().port();
+        let got = Arc::new(Mutex::new(Vec::<(u8, Vec<u8>)>::new()));
+        let handler = |who: u8| { let g = Arc::clone(&got); Box::new(move |d: &[u8], _: SocketAddr| g.lock().unwrap().push((who, d.to_vec()))) as Handler };
+        let hs = join_hub(port, handler(1)).expect("the first player owns the socket");
+        assert!(join_hub(port, handler(2)).is_none(), "the second joins it");
+        listen_loop("test-shared", port, sock, move |d, a| for h in hs.lock().unwrap().iter_mut() { h(d, a) }).unwrap();
+
+        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"status", ("127.0.0.1", port)).unwrap();
+        let t0 = std::time::Instant::now();
+        while got.lock().unwrap().len() < 2 && t0.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(5)); }
+        let mut g = got.lock().unwrap().clone();
+        g.sort();
+        assert_eq!(g, vec![(1, b"status".to_vec()), (2, b"status".to_vec())]);
     }
 }

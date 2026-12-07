@@ -335,11 +335,20 @@ fn served_cues(hot: &[Option<u64>; 8], memory: &[u64], looks: &CueLooks, sr: u32
     v
 }
 
+/// A dual deck's shared library (set by `run_dual` from layer A before layer
+/// B is built); None with one deck.
+static DUAL_LIBRARY: Mutex<Option<opendeck_dbserver::server::SharedLibrary>> = Mutex::new(None);
+
 /// The library our dbserver serves; started empty, dbserver only, when no
 /// media server is running yet.  None when serving is off
 /// (`OPENDECK_SERVE=0`) or the ports are taken.
 fn served_library(link: &Arc<prodj::LinkState>) -> Option<opendeck_dbserver::server::SharedLibrary> {
     if let Some(l) = link.library.lock().ok().and_then(|l| l.clone()) { return Some(l); }
+    // A dual deck's second layer: the first layer's server, one per address.
+    if let Some(l) = DUAL_LIBRARY.lock().ok().and_then(|l| l.clone()) {
+        if let Ok(mut g) = link.library.lock() { *g = Some(Arc::clone(&l)); }
+        return Some(l);
+    }
     if std::env::var("OPENDECK_SERVE").map(|v| v == "0").unwrap_or(false) { return None; }
     let lib = opendeck_dbserver::server::Library { tracks: Vec::new(), name: "OpenDeck".into(), art: None, history: Vec::new() }.shared();
     let l = Arc::clone(link);
@@ -2525,6 +2534,7 @@ impl DeckApp {
 
     /// A handheld's stick across (gamepad.rs), -1..1.  Applied every frame
     /// by `pad_stick_tick` while it is off centre.
+    #[cfg_attr(not(feature = "renderer-sdl"), allow(dead_code))]   // the SDL backend drives it
     pub(crate) fn pad_axis(&mut self, x: f32) {
         self.pad_stick = gamepad::dead_zone(x);
         if self.pad_stick == 0.0 { self.pad_stick_at = None; self.pad_carry = 0.0; }
@@ -3922,11 +3932,14 @@ impl DeckApp {
 
     /// A handheld's button (gamepad.rs), both edges; true = quit.  The
     /// button becomes the key that does the same thing on this screen.
+    #[cfg_attr(not(feature = "renderer-sdl"), allow(dead_code))]   // the SDL backend drives it
     pub(crate) fn pad_input(&mut self, b: gamepad::Button, pressed: bool) -> bool {
         let list = matches!(self.screen_mode, ScreenMode::Browse | ScreenMode::TagList | ScreenMode::Menu
                                             | ScreenMode::Source | ScreenMode::History);
         match gamepad::action(b, list, self.shift_held) {
             gamepad::Action::Quit => pressed,
+            // A dual deck flips layers; one deck has no other layer.
+            gamepad::Action::Flip => { if pressed { self.flip_requested = true; self.request_redraw(); } false }
             gamepad::Action::Key(k) => self.key_input(k, pressed, false),
             gamepad::Action::Nothing => false,
         }
@@ -5332,7 +5345,10 @@ impl DeckApp {
     /// going with it is right.  Then this deck's track goes into the
     /// renderer.  False, and nothing moved, when `from` has no window.
     fn take_screen(&mut self, from: &mut DeckApp) -> bool {
-        if !matches!(from.host, Some(Host::Winit { .. })) { return false }
+        let movable = matches!(from.host, Some(Host::Winit { .. }));
+        #[cfg(feature = "renderer-sdl")]
+        let movable = movable || matches!(from.host, Some(Host::Sdl(_)));
+        if !movable { return false }
         self.host = from.host.take();
         self.renderer = from.renderer.take();
         std::mem::swap(&mut self.egui_ctx, &mut from.egui_ctx);
@@ -5341,9 +5357,11 @@ impl DeckApp {
         // where the screen goes.
         std::mem::swap(&mut self.script, &mut from.script);
         self.refresh_interval = from.refresh_interval;
-        if let (Some(r), Some(Host::Winit { window, .. })) = (&mut self.renderer, &self.host) {
-            let sz = window_px(window);
-            if sz.width > 0 && sz.height > 0 { r.resize(sz.width, sz.height); }
+        if let Some(r) = &mut self.renderer {
+            if let Some(Host::Winit { window, .. }) = &self.host {
+                let sz = window_px(window);
+                if sz.width > 0 && sz.height > 0 { r.resize(sz.width, sz.height); }
+            }
             r.set_waveform(&self.waveform);
             // The other deck's stem mix, if it had one, is not ours.
             r.set_detail(None);
@@ -5407,6 +5425,21 @@ impl DualDeck {
         }
     }
 
+    /// Controllers are wired to layer A's channel; while B has the screen
+    /// its deck controls (and display keys) go to B, so a one-deck
+    /// controller drives whichever layer is in front.  Loads from the
+    /// catalogue and the like stay with A.  Call before A's own tick.
+    fn route_controls(&mut self) {
+        if self.active == 0 { return }
+        let evs: Vec<Event> = self.decks[0].event_rx.try_iter().collect();
+        for ev in evs {
+            match ev {
+                Event::Deck(_) | Event::Ui(_) => { self.decks[1].events.push(ev); self.decks[1].request_redraw(); }
+                other => self.decks[0].apply(other),
+            }
+        }
+    }
+
     /// The layer in front asked for the flip (the dev script's `layer`).
     fn flip_if_asked(&mut self) {
         let a = self.active;
@@ -5453,6 +5486,7 @@ impl ApplicationHandler for DualDeck {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let a = self.active;
+        self.route_controls();
         self.decks[1 - a].background_tick();
         self.decks[a].about_to_wait(event_loop);
         self.flip_if_asked();
@@ -5467,14 +5501,59 @@ impl ApplicationHandler for DualDeck {
     }
 }
 
+/// What the SDL loop drives: one deck, or a dual deck's two layers with the
+/// screen on the front one.
+#[cfg_attr(not(feature = "renderer-sdl"), allow(dead_code))]   // the SDL backend drives it
+pub(crate) trait Layers {
+    /// The deck with the screen.
+    fn front(&mut self) -> &mut DeckApp;
+    fn is_dual(&self) -> bool { false }
+    /// Move the screen to the other layer.
+    fn flip(&mut self) {}
+    /// Between frames: the layer behind's work, a flip asked for.
+    fn between_frames(&mut self) {}
+    /// Just before the front layer draws.
+    fn before_frame(&mut self) {}
+}
+
+impl Layers for DeckApp {
+    fn front(&mut self) -> &mut DeckApp { self }
+}
+
+impl Layers for DualDeck {
+    fn front(&mut self) -> &mut DeckApp { &mut self.decks[self.active] }
+    fn is_dual(&self) -> bool { true }
+    fn flip(&mut self) { DualDeck::flip(self) }
+    fn between_frames(&mut self) {
+        self.route_controls();
+        let a = self.active;
+        self.decks[1 - a].background_tick();
+        self.flip_if_asked();
+    }
+    fn before_frame(&mut self) { self.feed_peer() }
+}
+
 /// Run two decks as one dual-layer deck ([`DualDeck`]).  `autoplay`: start
 /// layer A playing, which happens here, after both are built.
 fn run_dual(a: Config, b: Config, autoplay: bool) -> Result<()> {
+    // Two Link players behind one address: one socket per port, every
+    // packet to both (prodj::share_ports).
+    prodj::share_ports();
     let mut deck_a = build(a, Platform::native())?;
+    // One media server per address: A's serves both layers' tracks, so B
+    // (whose own load is served while it is built) must find it first.
+    let lib = deck_a.link.library.lock().ok().and_then(|l| l.clone()).or_else(|| served_library(&deck_a.link));
+    if let Ok(mut g) = DUAL_LIBRARY.lock() { *g = lib; }
     let mut deck_b = build(b, Platform::native())?;
+    deck_b.link.serve_tracks.store(deck_a.link.serve_tracks.load(Ordering::Relaxed), Ordering::Relaxed);
     // One OPENDECK_SCRIPT, run by whichever layer has the screen.
     deck_b.script = None;
     if autoplay && !deck_a.audio.current().is_empty() { deck_a.lock_in_play(); }
+    #[cfg(feature = "renderer-sdl")]
+    if want_sdl() {
+        let mut dual = DualDeck::new(deck_a, deck_b);
+        return sdl_backend::run(&mut dual);
+    }
     let event_loop = os::event_loop(false)?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut dual = DualDeck::new(deck_a, deck_b);
@@ -5862,6 +5941,10 @@ pub struct Config {
     /// layer (`--audio-device-b`).  `None` = `--audio-device` /
     /// OPENDECK_AUDIO_DEVICE, else the host's default output.
     pub audio_device: Option<String>,
+    /// A dual deck's second layer: it serves no music folder of its own
+    /// (the first layer's media server serves both layers' tracks, one
+    /// server per address) and its controllers come through the first.
+    pub second_layer: bool,
 }
 
 /// What a deck inside a plugin host shares with the plugin.
@@ -5982,13 +6065,13 @@ pub fn desktop_main() -> Result<()> {
         // Layer A starts playing only once B is built: B's decode and analysis
         // starved A's audio thread for 25-38 ms at every start otherwise.
         let a = Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root: browse_root.clone(),
-                         autoplay: false, controllers, host: None, follow, audio_device: None };
+                         autoplay: false, controllers, host: None, follow, audio_device: None, second_layer: false };
         // Layer B starts paused at its cue, so the two don't start together.
         let b = Config { track: Some(b), player: player_b, default_player: 2, deck_channel: 1, link_send, browse_root,
-                         autoplay: false, controllers: None, host: None, follow: None, audio_device: audio_b };
+                         autoplay: false, controllers: None, host: None, follow: None, audio_device: audio_b, second_layer: true };
         return run_dual(a, b, autoplay);
     }
-    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None })
+    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None, second_layer: false })
 }
 
 /// The Link player number to claim (0 = AUTO): the one given, else MENU's,
@@ -6076,12 +6159,16 @@ impl Platform {
 pub fn run(cfg: Config) -> Result<()> { run_on(cfg, Platform::native()) }
 
 /// [`run`] on a given platform.
+/// OPENDECK_RENDERER=sdl|wgpu picks the backend; wgpu + winit is the default.
+fn want_sdl() -> bool {
+    std::env::var("OPENDECK_RENDERER").map(|v| v.eq_ignore_ascii_case("sdl")).unwrap_or(false)
+}
+
 pub fn run_on(cfg: Config, platform: Platform) -> Result<()> {
     let host = cfg.host.is_some();
     #[allow(unused_mut)]   // mutated only by the SDL backend
     let mut app = build(cfg, platform)?;
-    // OPENDECK_RENDERER=sdl|wgpu picks the backend; wgpu + winit is the default.
-    let want_sdl = std::env::var("OPENDECK_RENDERER").map(|v| v.eq_ignore_ascii_case("sdl")).unwrap_or(false);
+    let want_sdl = want_sdl();
     #[cfg(feature = "renderer-sdl")]
     if want_sdl { return sdl_backend::run(&mut app); }
     #[cfg(not(feature = "renderer-sdl"))]
@@ -6201,7 +6288,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     // Serve our music folder to the other decks as a Link media source (dbserver
     // + NFS, like a CDJ with a stick in it).  OPENDECK_SERVE=0 disables; a port
     // we cannot bind (111 needs privilege on Linux) just logs and skips.
-    if std::env::var("OPENDECK_SERVE").map(|v| v != "0").unwrap_or(true) {
+    if !cfg.second_layer && std::env::var("OPENDECK_SERVE").map(|v| v != "0").unwrap_or(true) {
         // A bare file name ("opendeck track.mp3") has an empty parent: that
         // is the current folder, not a path to scan.
         let serve_root = browse_root.clone().or_else(|| track.as_ref().and_then(|t| t.parent()
@@ -6539,6 +6626,33 @@ mod dual_deck_tests {
         let x = d.peer_view().unwrap();
         assert!(!Arc::ptr_eq(&w.data, &x.data), "a new grid rebuilds the beats");
         assert_eq!(x.bpm, 125.0);
+    }
+
+    /// A one-deck controller drives the layer in front: wired to layer A's
+    /// channel, its controls reach B while B has the screen, and A again
+    /// once it is back; a catalogue load meant for A stays with A.
+    #[test]
+    fn controllers_follow_the_layer_in_front() {
+        let (tx, rx) = mpsc::channel();
+        let mut a = deck(20.0);
+        a.event_rx = rx;
+        let mut dual = DualDeck::new(a, deck(20.0));
+        let playing = |d: &DeckApp| d.audio.playing.load(Ordering::Relaxed);
+
+        dual.active = 1;   // as after a flip (no window here to move)
+        tx.send(Event::Deck(ControlEvent::PlayPause)).unwrap();
+        tx.send(Event::LoadFailed { name: "x".into(), why: "test".into() }).unwrap();
+        Layers::between_frames(&mut dual);
+        let evs = std::mem::take(&mut dual.decks[1].events);
+        for e in evs { dual.decks[1].apply(e); }
+        assert!(playing(&dual.decks[1]), "B in front: the controller's PLAY is B's");
+        assert!(!playing(&dual.decks[0]), "and not A's");
+
+        dual.active = 0;
+        tx.send(Event::Deck(ControlEvent::PlayPause)).unwrap();
+        Layers::between_frames(&mut dual);
+        dual.decks[0].apply_queued();
+        assert!(playing(&dual.decks[0]), "A in front again: A's");
     }
 
     /// An empty deck has nothing to show behind the other.
@@ -7216,7 +7330,7 @@ pub extern "C" fn freedj_ios_main() {
         Some(t) => log::info!("track: {}", t.display()),
         None => log::info!("no audio in Documents — booting to an empty deck; add tracks via the Files app"),
     }
-    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None, audio_device: None }) {
+    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None, audio_device: None, second_layer: false }) {
         log::error!("freedj_ios_main: {e:#}");
     }
 }
