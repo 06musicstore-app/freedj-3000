@@ -4486,8 +4486,6 @@ impl DeckApp {
         // Dual deck: the other layer, from this process, in place of the
         // Link master's (the strip is the other deck, master or not).
         if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
-        // A handheld's panel already shows the other deck: not the strip too.
-        if self.handheld_panel && peer_deck.is_some() { snap.remote_wave = None; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = self.stems_view();
         if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
@@ -5568,9 +5566,9 @@ impl DualDeck {
         if std::mem::take(&mut self.decks[a].flip_requested) { self.flip(); }
     }
 
-    /// Hand the layer in front the one behind: for a handheld's panel its
-    /// waveform in the renderer's second slot and its readouts, else this
-    /// frame's WAVEFORM strip.
+    /// Hand the layer in front the one behind: for this frame's WAVEFORM
+    /// strip always, and on a handheld's panel its waveform in the
+    /// renderer's second slot and its readouts too.
     fn feed_peer(&mut self) {
         let behind = if self.active == 0 { 'B' } else { 'A' };
         let (front, back) = self.layers();
@@ -5580,10 +5578,9 @@ impl DualDeck {
                 if let Some(r) = front.renderer.as_mut() { r.set_peer(Some((&back.waveform, back.rb_rgb.clone()))); }
                 front.peer_key = Some(key);
             }
+            // The panel is extra: the WAVEFORM view in the meter slot still
+            // shows the layer behind, as a CDJ-3000 user expects (below).
             front.peer_deck = Some(back.as_peer(behind));
-            front.local_peer = None;
-            front.peer_playing = back.audio.playing.load(Ordering::Relaxed);
-            return;
         }
         let mut view = back.peer_view();
         if let Some(v) = &mut view {
@@ -6765,7 +6762,7 @@ mod dual_deck_tests {
 
     /// On a handheld's panel the layer behind is the other deck: its
     /// readouts and its own waveform (by track) for the renderer's second
-    /// slot, and not the WAVEFORM strip as well.
+    /// slot, and it stays in the WAVEFORM strip too (the CDJ-3000's view).
     #[test]
     fn the_handheld_panel_gets_the_layer_behind() {
         let mut dual = DualDeck::new(deck_with_wave(8.0), deck_with_wave(8.0));
@@ -6781,7 +6778,7 @@ mod dual_deck_tests {
         assert!(d.playhead_s > 0.6 && d.playhead_s < 1.4, "heard at {:.2}", d.playhead_s);
         assert_eq!(d.grid.map(|g| g.1), Some(125.0));
         assert_eq!(a.peer_key, Some(PeerKey::Local(dual.decks[1].path.clone(), dual.decks[1].waveform.len())));
-        assert!(a.local_peer.is_none(), "not in the strip too");
+        assert!(a.local_peer.is_some(), "still in the WAVEFORM strip, as on a CDJ-3000");
 
         // Its frame for the renderer: our span of time in its columns.
         let f = peer_frame(d, [0.0, 0.0, 720.0, 200.0], [0.0; 4], 10.0);

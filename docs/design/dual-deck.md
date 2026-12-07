@@ -105,7 +105,8 @@ is in the WAVEFORM strip and the readouts below are the front layer's.
 ## On a handheld's panel
 
 Under `OPENDECK_BARE_SCREEN` on a panel taller than 16:9, the layer behind
-is not in the strip but in the panel under the screen, drawn by the
+is also in the panel under the screen (the WAVEFORM strip keeps it, for
+CDJ-3000 users), drawn by the
 renderer's second slot (`Renderer::set_peer`, `Viewports::peer`): the same
 shader / CPU rasteriser as the main waveform, fed the layer's own columns
 (`DualDeck::feed_peer` → `PeerKey::Local`). On one deck the same panel shows

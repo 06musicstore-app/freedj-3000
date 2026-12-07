@@ -32,8 +32,8 @@ All notable changes to this project will be documented in this file.
   (orange when master), title, time, BPM and pitch. A Link player's detail
   (3-band + colour, 150 a second) is turned back into our columns
   (`opendeck_mediaserver::columns_from_detail`, the inverse of what serves
-  ours). With the panel showing it, the other deck leaves the WAVEFORM
-  strip. Fixed on the way: a fullscreen square panel took the "fill" path
+  ours). The meter slot's WAVEFORM view is unchanged (the other deck stays
+  in it, as on a CDJ-3000). Fixed on the way: a fullscreen square panel took the "fill" path
   and squeezed the screen to 56 % of its width.
 - **The left stick is the jog wheel** on a handheld (any SDL game
   controller): playing, it bends the tempo in proportion to the tilt (±8 % at
