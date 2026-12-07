@@ -71,15 +71,23 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
     // deck is laid out at the panel's height with the design's shape and
     // squeezed sideways to the panel's width as it is drawn (`Fill`), so
     // text and lines are drawn at the panel's own pixels, not shrunk.
-    let fill = fullscreen && {
-        let (_, oh) = canvas.output_size().unwrap_or((0, 0));
-        oh > 0 && oh <= win_h
-    };
+    // Only for a panel near the design's shape: a squeeze to 56 % (a square
+    // handheld panel under the 16:9 screen) is no longer the same screen.
+    let (out_w, out_h) = canvas.output_size().unwrap_or((0, 0));
+    let near_shape = out_h > 0 && out_w as f32 / out_h as f32 >= 0.85 * win_w as f32 / win_h as f32;
+    let fill = fullscreen && out_h > 0 && out_h <= win_h && near_shape;
+    // A panel no bigger than the design but a different shape (the 720x720
+    // and 640x480 handhelds): lay out at the panel's own pixels; the bare
+    // CDJ-3000 screen then takes the top at the panel's width
+    // (cdj3000::handheld_split) and the space below gets readouts.
+    let native = fullscreen && !fill && out_w <= win_w && out_h <= win_h;
     // Fullscreen on a bigger display: keep rendering at the design size and
     // let the GPU scale it, letterboxed — a 1080p HDMI monitor costs the
     // same CPU as the 7" panel.  SDL maps pointer and touch into logical
     // units too.
-    if fullscreen && !fill {
+    if native {
+        log::info!("fullscreen: {out_w}x{out_h} output, laid out at its own pixels");
+    } else if fullscreen && !fill {
         let (ow, oh) = canvas.output_size().unwrap_or((0, 0));
         // Integer scale where the mode allows it (1:1 on the closest mode),
         // linear only when the output is not a multiple of the design size.

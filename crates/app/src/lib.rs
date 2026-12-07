@@ -4507,7 +4507,8 @@ impl DeckApp {
         // the window is the 1280 x 720 LCD and nothing else.
         let cdj_face = cdj.then(|| {
             if cdjface::bare_screen() {
-                (fit_contain(cdjface::SCREEN_ASPECT, win), None)
+                // A handheld's taller panel: the screen on top, readouts below.
+                (cdj3000::handheld_split(win).map_or_else(|| fit_contain(cdjface::SCREEN_ASPECT, win), |(s, _)| s), None)
             } else if chrome {
                 let b = if cfg!(any(target_os = "ios", target_os = "android")) { win } else { fit_contain(cdjface::DECK_ASPECT, win) };
                 let (s, f) = cdjface::deck_layout(b);
@@ -4604,8 +4605,12 @@ impl DeckApp {
         let face_ref = face.as_ref();
         let phone_ref = phone_layout.as_ref();
         let chrome = &mut self.chrome;
+        let handheld = (cdj && cdjface::bare_screen()).then(|| cdj3000::handheld_split(win)).flatten().map(|(_, below)| below);
         let mut output = self.egui_ctx.run(raw, |ctx| match &lay3k {
-            Some(l) => cdj3000::draw(ctx, &snap, l, &view, &self.tag_list, cdj_face.as_ref().and_then(|(_, f)| f.as_ref()), chrome, &mut touch),
+            Some(l) => {
+                cdj3000::draw(ctx, &snap, l, &view, &self.tag_list, cdj_face.as_ref().and_then(|(_, f)| f.as_ref()), chrome, &mut touch);
+                if let Some(r) = handheld { cdj3000::handheld_panel(ctx, &snap, r); }
+            }
             None => screen::draw(ctx, &snap, &lay, view, &self.tag_list, face_ref, phone_ref, chrome, &mut touch),
         });
         perf_accum("egui_run", _t_run.elapsed());

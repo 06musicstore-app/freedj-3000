@@ -397,6 +397,68 @@ fn draw_notice(ctx: &egui::Context, lay: &Layout, msg: &str) {
 }
 
 /// Text sized in unit pixels; returns the drawn rect.
+/// Where a bare screen goes in a window that is taller than 16:9 (a
+/// handheld's 1:1 or 4:3 panel): the whole CDJ-3000 screen across the top at
+/// the panel's width, and the rest below for `handheld_panel`.  None when
+/// the window is close enough to 16:9 that the screen simply fills it.
+pub fn handheld_split(win: Rect) -> Option<(Rect, Rect)> {
+    let h = win.width() * ASPECT.y / ASPECT.x;
+    (win.height() > h * 1.15).then(|| {
+        let screen = Rect::from_min_size(win.min, egui::vec2(win.width(), h));
+        (screen, Rect::from_min_max(Pos2::new(win.min.x, screen.max.y), win.max))
+    })
+}
+
+/// The space under the CDJ-3000 screen on a handheld: its time, BPM and
+/// tempo again at a size a 4" panel reads at arm's length, then the key,
+/// SYNC / MASTER and the BEAT JUMP size.  Readouts only; the pad is the
+/// control surface.
+pub fn handheld_panel(ctx: &egui::Context, snap: &DeckSnapshot, r: Rect) {
+    egui::Area::new(egui::Id::new("handheld_panel")).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
+        let p = ui.painter();
+        p.rect_filled(r, 0.0, BG);
+        p.hline(r.x_range(), r.min.y + 1.0, egui::Stroke::new(1.0, COLUMN));
+        // One unit: the panel's width over the screen's 1280.
+        let u = r.width() / ASPECT.x;
+        let (l, rx) = (r.min.x + 40.0 * u, r.max.x - 40.0 * u);
+        let secs = if snap.remain_mode { snap.remaining_secs() } else { snap.elapsed_secs() };
+        let (m, sec, tenth) = ((secs / 60.0).floor() as u64, (secs % 60.0).floor() as u64, (secs.fract() * 10.0).floor() as u64);
+        let time = format!("{}{m:02}:{sec:02}", if snap.remain_mode { "-" } else { "" });
+        let bpm = snap.bpm().map_or("--.-".to_string(), |b| format!("{b:.1}"));
+        let tp = snap.tempo_percent();
+        let tempo = format!("{}{:.2}%", if tp >= 0.0 { "+" } else { "" }, tp);
+        // A short band (the 4:3 R36S leaves 120 px under the screen): one
+        // row, time | tempo | BPM, sized to the band.
+        if r.height() < r.width() * 0.3 {
+            let px = r.height() * 0.62 / u;
+            let cy = r.center().y;
+            let t = label(ui, Pos2::new(l, cy), Align2::LEFT_CENTER, &time, px, u, TEXT);
+            label(ui, Pos2::new(t.max.x + 2.0 * u, cy + px * 0.2 * u), Align2::LEFT_CENTER, format!(".{tenth}"), px * 0.5, u, TEXT);
+            label(ui, Pos2::new(r.center().x + 70.0 * u, cy), Align2::CENTER_CENTER, &tempo, px * 0.5, u,
+                  if snap.master { BARS_ORANGE } else if snap.sync { SEL_BLUE } else { TEXT });
+            label(ui, Pos2::new(rx, cy), Align2::RIGHT_CENTER, &bpm, px, u, TEXT);
+            return;
+        }
+        let row = r.height() / 3.0;
+        let y1 = r.min.y + row * 0.85;
+        let t = label(ui, Pos2::new(l, y1), Align2::LEFT_CENTER, &time, 190.0, u, TEXT);
+        label(ui, Pos2::new(t.max.x + 4.0 * u, y1 + 40.0 * u), Align2::LEFT_CENTER, format!(".{tenth}"), 90.0, u, TEXT);
+        label(ui, Pos2::new(rx, y1), Align2::RIGHT_CENTER, &bpm, 190.0, u, TEXT);
+        label(ui, Pos2::new(rx, y1 - 105.0 * u), Align2::RIGHT_CENTER, "BPM", 34.0, u, DIM);
+        let y2 = r.min.y + row * 2.15;
+        label(ui, Pos2::new(l, y2), Align2::LEFT_CENTER, &tempo, 96.0, u, TEXT);
+        label(ui, Pos2::new(l, y2 + 78.0 * u), Align2::LEFT_CENTER,
+              format!("TEMPO ±{:.0}{}", snap.tempo_range * 100.0, if snap.key_lock { "   MT" } else { "" }), 34.0, u, DIM);
+        if let Some(k) = snap.shown_key() {
+            label(ui, Pos2::new(r.center().x + 60.0 * u, y2), Align2::CENTER_CENTER, k, 96.0, u, TEXT);
+            label(ui, Pos2::new(r.center().x + 60.0 * u, y2 + 78.0 * u), Align2::CENTER_CENTER, "KEY", 34.0, u, DIM);
+        }
+        let badge = if snap.master { Some(("MASTER", BARS_ORANGE)) } else if snap.sync { Some(("SYNC", SEL_BLUE)) } else { None };
+        if let Some((b, c)) = badge { label(ui, Pos2::new(rx, y2), Align2::RIGHT_CENTER, b, 72.0, u, c); }
+        label(ui, Pos2::new(rx, y2 + 78.0 * u), Align2::RIGHT_CENTER, format!("BEAT JUMP {}", snap.beat_jump_beats), 34.0, u, DIM);
+    });
+}
+
 fn label(ui: &Ui, pos: Pos2, a: Align2, s: impl ToString, px: f32, u: f32, c: Color32) -> Rect {
     ui.painter().text(pos, a, s, FontId::proportional(px * u), c)
 }
@@ -3312,5 +3374,24 @@ mod three_band_preview_tests {
         // Loud columns use most of the cell and never leave it; silence draws nothing.
         assert_eq!(three_band_stack([255, 255, 255], 46.0), [46.0; 3]);
         assert_eq!(three_band_stack([0, 0, 0], 46.0), [0.0; 3]);
+    }
+}
+
+#[cfg(test)]
+mod handheld_tests {
+    use super::*;
+
+    /// A handheld's panels: the whole 16:9 screen across the top at the
+    /// panel's width, readouts in the rest; a 16:9 window has no split.
+    #[test]
+    fn a_handheld_panel_gets_the_screen_on_top_and_readouts_below() {
+        let win = |w: f32, h: f32| Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h));
+        let (s, below) = handheld_split(win(720.0, 720.0)).expect("square R36 Ultra splits");
+        assert_eq!((s.min, s.width(), s.height()), (Pos2::ZERO, 720.0, 405.0));
+        assert_eq!((below.min.y, below.height()), (405.0, 315.0));
+        let (s, below) = handheld_split(win(640.0, 480.0)).expect("4:3 R36S splits");
+        assert_eq!((s.height(), below.height()), (360.0, 120.0));
+        assert!(handheld_split(win(1280.0, 720.0)).is_none(), "16:9: the screen fills it");
+        assert!(handheld_split(win(800.0, 480.0)).is_none(), "the 7\" panel is near enough 16:9");
     }
 }

@@ -13,6 +13,13 @@ All notable changes to this project will be documented in this file.
   the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
   table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
   `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
+- **Handheld screen**: on a panel taller than 16:9 (the R36 Ultra's 720×720,
+  the R36S's 640×480) the bare CDJ-3000 screen goes across the top at the
+  panel's width and the space below shows its time, BPM and tempo at a size
+  a 4" panel reads at arm's length (one row on the 4:3 R36S; key, SYNC /
+  MASTER and BEAT JUMP too on the square Ultra). Fixed on the way: a
+  fullscreen square panel took the "fill" path and squeezed the screen to
+  56 % of its width.
 - **The left stick is the jog wheel** on a handheld (any SDL game
   controller): playing, it bends the tempo in proportion to the tilt (±8 % at
   full tilt) and lets go 150 ms after it centres, as a nudged CDJ wheel does;

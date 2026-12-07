@@ -24,9 +24,12 @@ PortMaster images have.
 
 - The SDL renderer on KMSDRM (no Vulkan on the Mali-G31 images), fullscreen.
 - The deck's screen only (`OPENDECK_BARE_SCREEN=1`): the pad is the control
-  surface. The 1280×720 CDJ-3000 screen is laid out at the panel's size; on
-  the square 720×720 panel the right end of the top row is cut off and the
-  top and bottom are empty. A handheld layout is still to do.
+  surface. The whole CDJ-3000 screen sits across the top at the panel's
+  width (720×405 on the Ultra, 640×360 on the R36S), and the space below
+  repeats its time, BPM and tempo large enough to read at arm's length,
+  with the key, SYNC / MASTER and the BEAT JUMP size on the Ultra's taller
+  band. Fullscreen lays out at the panel's own pixels (no squeeze, no
+  letterbox).
 - WSOLA time-stretching (the light engine; R3 is too heavy for four
   Cortex-A35 cores).
 - DJ Link over Wi-Fi, where the image brings Wi-Fi up.
