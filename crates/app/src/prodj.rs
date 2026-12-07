@@ -3137,7 +3137,7 @@ mod shared_port_tests {
         listen_loop("test-shared", port, sock, move |d, a| for h in hs.lock().unwrap().iter_mut() { h(d, a) }).unwrap();
 
         UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"status", ("127.0.0.1", port)).unwrap();
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         while got.lock().unwrap().len() < 2 && t0.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(5)); }
         let mut g = got.lock().unwrap().clone();
         g.sort();
