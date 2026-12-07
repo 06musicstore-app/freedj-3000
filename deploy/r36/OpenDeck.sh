@@ -32,6 +32,7 @@ if [ -z "$sdl_controllerconfig" ]; then
 fi
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-KMSDRM}
+export SDL_RENDER_DRIVER=${SDL_RENDER_DRIVER:-opengles2}   # the Mali draws; never SDL's software renderer
 export HOME="$GAMEDIR"                       # settings + analysis cache stay in the port folder
 
 export OPENDECK_RENDERER=sdl                 # KMSDRM + SDL_RenderGeometry; no Vulkan on these boards
