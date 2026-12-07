@@ -19,8 +19,24 @@
 //! | L3 / R3 | zoom in / out | |
 //! | SELECT | held = SHIFT | |
 //! | START | MENU; SELECT + START quits | |
+//! | left stick ◀▶ | jog: bend (playing) / scrub (paused) | |
 
 use winit::keyboard::KeyCode;
+
+/// Full tilt while playing: this much on top of the pitch fader's speed
+/// (a firm push on a CDJ wheel).
+pub const STICK_BEND: f32 = 0.08;
+/// Full tilt while paused: seconds of track scrubbed per second.
+pub const STICK_SCRUB_S: f32 = 1.0;
+/// Stick travel ignored around the centre (a worn stick rests off zero).
+const DEAD_ZONE: f32 = 0.15;
+
+/// The stick past its dead zone, rescaled so the edge of the zone is 0 and
+/// full tilt still 1.
+pub fn dead_zone(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= DEAD_ZONE { 0.0 } else { x.signum() * ((a - DEAD_ZONE) / (1.0 - DEAD_ZONE)).min(1.0) }
+}
 
 /// A pad button by its standard (Xbox-layout) name; the backend maps the
 /// physical pad onto these.  On the R36 family A is the right-hand face

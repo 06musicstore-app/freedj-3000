@@ -898,6 +898,12 @@ struct DeckApp {
     /// Jog nudge: a temporary speed offset that snaps back when the wheel stops.
     jog_offset:        f32,
     jog_until:         Option<Instant>,
+    /// A handheld's stick across, -1..1 past its dead zone (0 = centred),
+    /// and when it was last applied: playing it bends, paused it scrubs.
+    pad_stick:         f32,
+    pad_stick_at:      Option<Instant>,
+    /// Scrub ticks not yet whole.
+    pad_carry:         f32,
     /// The enlarged waveform is being dragged and the transport was held for it.
     wave_hold_resume:  bool,
     /// Memory points (interleaved sample indices, sorted): rekordbox's from the
@@ -1365,6 +1371,9 @@ impl DeckApp {
             play_on_load: false,
             jog_offset:        0.0,
             jog_until:         None,
+            pad_stick:         0.0,
+            pad_stick_at:      None,
+            pad_carry:         0.0,
             wave_hold_resume:  false,
             transport:         Transport::new(cue_point),
             memory_cues,
@@ -1521,16 +1530,7 @@ impl DeckApp {
                     // back when the wheel goes idle.  Overrides SYNC's phase nudge
                     // while active, as a CDJ does when you touch the jog synced.
                     const NUDGE_PER_TICK: f32 = 0.002;
-                    self.jog_offset = (self.jog_offset + delta as f32 * NUDGE_PER_TICK).clamp(-0.5, 0.5);
-                    self.jog_until  = Some(Instant::now() + Duration::from_millis(150));
-                    // Synced: tell SYNC to leave the phase where the nudge puts it.
-                    if self.link.sync.load(Ordering::Relaxed) {
-                        let ms = self.link.epoch.elapsed().as_millis() as u64 + 150;
-                        self.link.jog_nudge_ms.store(ms, Ordering::Relaxed);
-                    }
-                    let f = f32::from_bits(self.fader_speed.load(Ordering::Relaxed));
-                    let spd = (f + self.jog_offset).clamp(0.25, 4.0);
-                    self.audio.speed.store(spd.to_bits(), Ordering::Relaxed);
+                    let spd = self.set_jog_offset(self.jog_offset + delta as f32 * NUDGE_PER_TICK);
                     log::debug!("jog nudge {delta:+} → {spd:.3}×");
                 } else {
                     // PAUSED, or VINYL while playing (the platter holds the
@@ -2507,9 +2507,55 @@ impl DeckApp {
 
     /// A paused jog move: as `seek_to`, but the audio scrubs to the spot
     /// (audible, pitch following the wheel) instead of jumping there.
+    /// A jog nudge: `offset` on top of the pitch fader's speed until the
+    /// wheel has been still 150 ms.  Returns the speed now playing.
+    fn set_jog_offset(&mut self, offset: f32) -> f32 {
+        self.jog_offset = offset.clamp(-0.5, 0.5);
+        self.jog_until  = Some(Instant::now() + Duration::from_millis(150));
+        // Synced: tell SYNC to leave the phase where the nudge puts it.
+        if self.link.sync.load(Ordering::Relaxed) {
+            let ms = self.link.epoch.elapsed().as_millis() as u64 + 150;
+            self.link.jog_nudge_ms.store(ms, Ordering::Relaxed);
+        }
+        let f = f32::from_bits(self.fader_speed.load(Ordering::Relaxed));
+        let spd = (f + self.jog_offset).clamp(0.25, 4.0);
+        self.audio.speed.store(spd.to_bits(), Ordering::Relaxed);
+        spd
+    }
+
+    /// A handheld's stick across (gamepad.rs), -1..1.  Applied every frame
+    /// by `pad_stick_tick` while it is off centre.
+    pub(crate) fn pad_axis(&mut self, x: f32) {
+        self.pad_stick = gamepad::dead_zone(x);
+        if self.pad_stick == 0.0 { self.pad_stick_at = None; self.pad_carry = 0.0; }
+        self.request_redraw();
+    }
+
+    /// The stick as the jog wheel, once a frame.  Playing: a bend in
+    /// proportion to the tilt, held while tilted, snapping back 150 ms after
+    /// the stick centres, as a nudged CDJ wheel does.  Paused: it scrubs,
+    /// up to `gamepad::STICK_SCRUB_S` of track a second at full tilt.
+    fn pad_stick_tick(&mut self) {
+        if self.pad_stick == 0.0 { return }
+        let now = Instant::now();
+        let dt = self.pad_stick_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
+        self.pad_stick_at = Some(now);
+        if self.audio.playing.load(Ordering::Relaxed) && !(self.settings.jog_vinyl && self.jog_touched) {
+            self.set_jog_offset(self.pad_stick * gamepad::STICK_BEND);
+        } else {
+            self.pad_carry += self.pad_stick * (gamepad::STICK_SCRUB_S / crate::input::JOG_SECS_PER_TICK as f32) * dt;
+            let whole = self.pad_carry.trunc();
+            if whole != 0.0 {
+                self.pad_carry -= whole;
+                self.apply(Event::Deck(ControlEvent::JogDelta { delta: whole as i32, velocity_rpm: 0.0 }));
+            }
+        }
+    }
+
     /// Once a frame: the wheel has been still past its window, so a nudge
     /// snaps back to the pitch fader's speed.
     fn jog_idle(&mut self) {
+        self.pad_stick_tick();
         let now = Instant::now();
         if let Some(until) = self.jog_until {
             if now >= until {
@@ -4582,6 +4628,7 @@ impl DeckApp {
             || self.frame_count < 120
             || self.audio.playing.load(Ordering::Relaxed)
             || self.peer_playing
+            || self.pad_stick != 0.0
             || self.in_flight().is_some()
             || self.transport.preview
             || egui_animating
@@ -8417,6 +8464,7 @@ mod keyboard_tests {
         }
         fn playing(&self) -> bool { self.audio.playing.load(Ordering::Relaxed) }
         fn tempo(&self) -> f32 { f32::from_bits(self.fader_speed.load(Ordering::Relaxed)) }
+        fn pad_axis_is_dead(&self, x: f32) -> bool { gamepad::dead_zone(x) == 0.0 }
     }
 
     /// The handheld's buttons, end to end: B plays and pauses, A is the
@@ -8457,6 +8505,32 @@ mod keyboard_tests {
         assert!(d.pad_input(P::Start, true), "SELECT + START quits");
         d.pad_input(P::Select, false);
         assert!(!d.pad_input(P::Start, true), "START alone does not");
+    }
+
+    /// The left stick is the jog wheel: tilted while playing it bends the
+    /// tempo in proportion and lets go when centred; paused it scrubs.
+    #[test]
+    fn a_handheld_stick_bends_when_playing_and_scrubs_when_paused() {
+        let mut d = deck(30.0);
+        d.key(KeyCode::Space);
+        d.pad_axis(1.0);
+        d.run(0.3);
+        let bent = f32::from_bits(d.audio.speed.load(Ordering::Relaxed));
+        assert!((bent - (1.0 + gamepad::STICK_BEND)).abs() < 1e-3, "full tilt bends by STICK_BEND: {bent}");
+        d.pad_axis(0.0);
+        d.run(0.3);
+        let back = f32::from_bits(d.audio.speed.load(Ordering::Relaxed));
+        assert!((back - 1.0).abs() < 1e-4, "centred: back to the fader's speed, {back}");
+        assert!(d.pad_axis_is_dead(0.05), "a stick resting near centre does nothing");
+
+        d.key(KeyCode::Space);
+        assert!(!d.playing());
+        let t0 = d.at();
+        d.pad_axis(1.0);
+        d.run(1.0);
+        d.pad_axis(0.0);
+        let moved = d.at() - t0;
+        assert!((moved - gamepad::STICK_SCRUB_S as f64).abs() < 0.35, "paused, a second at full tilt scrubs ~{} s: {moved:.2}", gamepad::STICK_SCRUB_S);
     }
 
     #[test]

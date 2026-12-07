@@ -175,6 +175,9 @@ pub fn run(app: &mut DeckApp) -> Result<()> {
                         open_pads.push(gc);
                     }
                 }
+                SdlEvent::ControllerAxisMotion { axis: sdl2::controller::Axis::LeftX, value, .. } => {
+                    app.pad_axis(*value as f32 / i16::MAX as f32);
+                }
                 SdlEvent::ControllerAxisMotion { axis: axis @ (sdl2::controller::Axis::TriggerLeft | sdl2::controller::Axis::TriggerRight), value, .. } => {
                     let (i, b) = if *axis == sdl2::controller::Axis::TriggerLeft { (0, crate::gamepad::Button::L2) } else { (1, crate::gamepad::Button::R2) };
                     let down = *value > i16::MAX / 2;

@@ -13,6 +13,10 @@ All notable changes to this project will be documented in this file.
   the list cursor, L1/R1 = BEAT JUMP, SELECT = SHIFT, SELECT + START quits);
   table in `deploy/r36/README.md`. Gamepads work the same in any SDL build.
   `OPENDECK_BARE_SCREEN=1` draws the CDJ-3000 screen with no drawn keys.
+- **The left stick is the jog wheel** on a handheld (any SDL game
+  controller): playing, it bends the tempo in proportion to the tilt (±8 % at
+  full tilt) and lets go 150 ms after it centres, as a nudged CDJ wheel does;
+  paused, it scrubs. A dead zone ignores a stick resting off centre.
 - **R36 in every release**: a `v*` tag publishes `OpenDeck-<version>-r36.zip`
   (`.github/workflows/r36.yml`), and only after the aarch64 binary has loaded,
   played and drawn a frame under qemu. A push to main that touches the port

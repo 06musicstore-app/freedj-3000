@@ -47,9 +47,7 @@ PortMaster images have.
 | SELECT | SHIFT while held | |
 | START | MENU | |
 | SELECT + START | quit | |
-
-The analogue sticks do nothing yet (a stick as the jog wheel is the obvious
-next step).
+| left stick ◀▶ | jog: bends the tempo up to ±8 % while tilted; paused, scrubs (1 s of track a second at full tilt) | |
 
 ## Before the device: ArkOS in a container
 
