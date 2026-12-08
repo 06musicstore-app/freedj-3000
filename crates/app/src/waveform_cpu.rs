@@ -860,6 +860,45 @@ mod tests {
 
     fn px(out: &[u32], w: usize, x: usize, y: usize) -> [u8; 4] { out[y * w + x].to_ne_bytes() }
 
+    /// The incoming player's waveform on a handheld, moving a fraction of a
+    /// pixel each frame: through the scroll cache every frame is the last one
+    /// moved by whole pixels, so the peaks keep their shape.  A fresh raster
+    /// at the fractional playhead (what the panel did) re-bins the columns
+    /// each frame and the shapes shimmer ("waving", R36 2026-12-07).
+    #[test]
+    fn an_incoming_waveform_scrolls_by_whole_pixels_and_keeps_its_shape() {
+        let lut = Lut::new();
+        let cols: Vec<u32> = (0..4000u32).map(|i| { let v = (i.wrapping_mul(2654435761) >> 24) as u8; u32::from_le_bytes([v, v / 2, v / 3, v]) }).collect();
+        let mut p = params(4000, [0.0, 0.0, 360.0, 120.0], [0.0; 4]);
+        p.beat_period_cols = 0.0;
+        p.cols_visible = 900.0;                                   // 2.5 columns a pixel
+        let rect = PxRect::from_f32(p.wave_rect).unwrap();
+        let (w, h) = (rect.w as usize, rect.h as usize);
+        let line = playhead_columns(&p, rect);
+        // Frame b is frame a moved left by d whole pixels, away from the
+        // playhead line and the columns that came in at the right edge.
+        let shifted = |a: &[u32], b: &[u32], d: usize| (0..h).all(|y| (0..w - d).filter(|x| !line.contains(x) && !line.contains(&(x + d)))
+            .all(|x| b[y * w + x] == a[y * w + x + d]));
+        let step = 0.37 * 2.5;                                    // 0.37 px a frame
+        let (mut cache, mut out, mut prev) = (WaveCache::default(), Vec::new(), Vec::new());
+        for f in 0..40 {
+            p.playhead_col = 2000.0 + f as f32 * step;
+            draw_wave_cached(&lut, &p, &cols, rect, &mut cache, &mut out);
+            if f > 0 {
+                assert!(shifted(&prev, &out, 0) || shifted(&prev, &out, 1), "frame {f}: not a whole-pixel move of the last");
+            }
+            prev = out.clone();
+        }
+        // The old way, for contrast: a fresh raster 0.37 px on is not the
+        // last frame moved by whole pixels.
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        p.playhead_col = 2000.0;
+        draw(&lut, &p, &cols, Kind::Wave, rect, &mut a);
+        p.playhead_col += step;
+        draw(&lut, &p, &cols, Kind::Wave, rect, &mut b);
+        assert!(!shifted(&a, &b, 0) && !shifted(&a, &b, 1), "a fractional re-raster changes the shapes");
+    }
+
     /// Waveform Current Position LEFT: the playhead a quarter of the way
     /// across, and the column under it is the playhead's.
     #[test]

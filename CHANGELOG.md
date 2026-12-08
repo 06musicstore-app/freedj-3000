@@ -15,9 +15,9 @@ All notable changes to this project will be documented in this file.
   packets, is placed by the same beat clock FOLLOW uses: on its grid at each
   beat packet, run on at its pitch between, so its waveform scrolls steadily
   (taking the status's beat as just begun had it lag up to a beat and jerk
-  back every 200 ms). On the handheld it is redrawn every frame
-  (`OPENDECK_PEER_EVERY=2` for every other one), not at a 30 Hz limit that
-  fell on every 2nd or 3rd frame at random and made the scroll pulse.
+  back every 200 ms). On the handheld it scrolls by whole pixels through
+  the same cache as the deck's own waveform, so its peaks keep their shape
+  (re-rasterised at a fractional position each frame, they shimmered).
 - **Right stick zooms** on a handheld: up in, down out, stepping on while held.
 - **A root shell on the R36 over its USB cable** (USB Link): the OTG port
   becomes a USB network adapter and a root shell dials the computer;

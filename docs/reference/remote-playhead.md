@@ -94,12 +94,15 @@ Timing comes only from a beat packet or a position packet.
 
 ## Still open
 
-- Fixed in bd07bb7: the handheld redrew the incoming waveform at most 30
-  times a second, a time limit that, with frames 5-25 ms apart on the R36,
-  fell on every 2nd or 3rd frame at random and made the scroll pulse
-  ("waving"). It is now redrawn on a frame count (`OPENDECK_PEER_EVERY`,
-  default every frame). `RUST_LOG=incoming=debug` logs the clock and the
-  drawn playhead each frame. Don't leave that on: written to the SD card,
-  it caused 100 ms stalls.
+- Fixed after bd07bb7: the handheld re-rasterised the incoming waveform at
+  the playhead's fractional position (at most 30 times a second, then every
+  frame). Each raster binned the track's columns into pixels differently, so
+  the peaks changed shape as it scrolled ("waving"). It now goes through the
+  whole-pixel scroll cache the deck's own waveform uses
+  (`waveform_cpu::draw_wave_cached`): each frame is the last one moved by
+  whole pixels, and only the columns that entered are drawn, so it is cheaper
+  too. Test: `an_incoming_waveform_scrolls_by_whole_pixels_and_keeps_its_shape`.
+  `RUST_LOG=incoming=debug` logs the clock and the drawn playhead each frame.
+  Don't leave it on: written to the SD card, it caused 100 ms stalls.
 - The WAVEFORM strip could use `FollowClock` too, to show an XDJ's waveform
   there.

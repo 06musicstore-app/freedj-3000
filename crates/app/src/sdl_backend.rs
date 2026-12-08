@@ -436,37 +436,21 @@ struct SdlPeer {
     wave_tex: Option<(Texture, u32, u32)>,
     over_tex: Option<(Texture, u32, u32)>,
     pix:      Vec<u32>,
-    /// What each texture shows (the params it was drawn with) and when:
-    /// unchanged = no re-raster.  A moving waveform is redrawn every
-    /// `peer_every` frames, the overview at most `PEER_OVERVIEW_HZ`.
-    drawn:    [Option<(WaveformParams, Instant)>; 2],
-    /// Frames since the waveform was last redrawn.
-    skipped:  u32,
+    over_pix: Vec<u32>,
+    /// What the overview texture shows (the params it was drawn with) and
+    /// when: unchanged = no re-raster, a moving one at most `PEER_OVERVIEW_HZ`.
+    over_drawn: Option<(WaveformParams, Instant)>,
+    /// The waveform scrolls by whole pixels through the same cache as this
+    /// deck's own (`draw_wave_cached`): only the columns that entered are
+    /// drawn, and the picture keeps its shape.  Re-rasterised at a
+    /// fractional playhead each frame, its peaks were binned differently
+    /// every time and shimmered as it moved ("waving", R36, 2026-12-07).
+    cache:      waveform_cpu::WaveCache,
 }
 
 /// The other deck's overview is redrawn at most this often while it moves:
 /// its needle crosses a pixel every second or so.
 const PEER_OVERVIEW_HZ: f32 = 10.0;
-
-/// The other deck's moving waveform is redrawn every this many frames
-/// (`OPENDECK_PEER_EVERY`, default 1: every frame).  Counted in frames, not
-/// time: a time limit (it was 30 Hz) lands on every 2nd or 3rd frame as the
-/// frame times wander, and the scroll visibly pulses ("waving", R36,
-/// 2026-12-07).  2 halves the cost on a slow board and still moves evenly.
-fn peer_every() -> u32 {
-    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("OPENDECK_PEER_EVERY").ok().and_then(|v| v.parse().ok()).filter(|n: &u32| *n >= 1).unwrap_or(1))
-}
-
-/// Whether a peer texture drawn with `drawn` must be redrawn for `p`.
-fn peer_stale(kind: Kind, drawn: Option<&(WaveformParams, Instant)>, p: &WaveformParams, skipped: u32, every: u32, now: Instant) -> bool {
-    let Some((q, at)) = drawn else { return true };
-    if bytemuck::bytes_of(q) == bytemuck::bytes_of(p) { return false; }
-    match kind {
-        Kind::Wave => skipped + 1 >= every,
-        Kind::Overview => now.duration_since(*at).as_secs_f32() >= 1.0 / PEER_OVERVIEW_HZ,
-    }
-}
 
 pub struct SdlRenderer {
     canvas:   Canvas<Window>,
@@ -525,23 +509,38 @@ impl SdlRenderer {
         let Some(px) = PxRect::from_f32(rect) else { return Ok(()) };
         let Some(peer) = self.peer.as_mut() else { return Ok(()) };
         let slot = match kind { Kind::Wave => &mut peer.wave_tex, Kind::Overview => &mut peer.over_tex };
-        let k = match kind { Kind::Wave => 0, Kind::Overview => 1 };
+        let mut fresh_tex = false;
         if !matches!(slot, Some((_, w, h)) if *w == px.w && *h == px.h) {
             if let Some((old, _, _)) = slot.take() { unsafe { old.destroy(); } }
             let tex = self.tc.create_texture_streaming(PixelFormatEnum::ABGR8888, px.w, px.h)
                 .map_err(|e| anyhow!("peer waveform texture {}x{}: {e}", px.w, px.h))?;
             *slot = Some((tex, px.w, px.h));
-            peer.drawn[k] = None;   // a new texture has nothing in it yet
+            fresh_tex = true;   // a new texture has nothing in it yet
         }
         let now = Instant::now();
-        let stale = peer_stale(kind, peer.drawn[k].as_ref(), p, peer.skipped, peer_every(), now);
-        if kind == Kind::Wave { peer.skipped = if stale { 0 } else { peer.skipped + 1 }; }
         let (tex, _, _) = slot.as_mut().expect("just made");
-        if stale {
-            waveform_cpu::draw(&self.lut, p, &peer.cols, kind, px, &mut peer.pix);
+        let changed = match kind {
+            Kind::Wave => {
+                if fresh_tex { peer.cache.invalidate(); }
+                waveform_cpu::draw_wave_cached(&self.lut, p, &peer.cols, px, &mut peer.cache, &mut peer.pix)
+            }
+            Kind::Overview => {
+                let stale = match &peer.over_drawn {
+                    Some((q, at)) => bytemuck::bytes_of(q) != bytemuck::bytes_of(p)
+                        && now.duration_since(*at).as_secs_f32() >= 1.0 / PEER_OVERVIEW_HZ,
+                    None => true,
+                } || fresh_tex;
+                if stale {
+                    waveform_cpu::draw(&self.lut, p, &peer.cols, kind, px, &mut peer.over_pix);
+                    peer.over_drawn = Some((*p, now));
+                }
+                stale
+            }
+        };
+        if changed {
             crate::perf_accum("peer_wave_cpu", now.elapsed());
-            tex.update(None, bytemuck::cast_slice(&peer.pix), px.w as usize * 4).map_err(|e| anyhow!("peer waveform upload: {e}"))?;
-            peer.drawn[k] = Some((*p, now));
+            let pix = if kind == Kind::Wave { &peer.pix } else { &peer.over_pix };
+            tex.update(None, bytemuck::cast_slice(pix), px.w as usize * 4).map_err(|e| anyhow!("peer waveform upload: {e}"))?;
         }
         self.canvas.copy(tex, None, Rect::new(px.x, px.y, px.w, px.h)).map_err(|e| anyhow!("peer waveform blit: {e}"))?;
         Ok(())
@@ -836,7 +835,7 @@ impl Renderer for SdlRenderer {
             let prev = crate::waveform_cpu::preview_for(rb.as_deref(), &cols, w.hop_size, w.sample_rate);
             cols.extend(rgb);
             cols.extend(prev);
-            SdlPeer { cols, num_cols: n, amp_gain, rb: rb.is_some_and(|r| !r.detail.is_empty()), wave_tex: None, over_tex: None, pix: Vec::new(), drawn: [None, None], skipped: 0 }
+            SdlPeer { cols, num_cols: n, amp_gain, rb: rb.is_some_and(|r| !r.detail.is_empty()), wave_tex: None, over_tex: None, pix: Vec::new(), over_pix: Vec::new(), over_drawn: None, cache: Default::default() }
         });
     }
 
@@ -996,42 +995,3 @@ mod fill_tests {
     }
 }
 
-#[cfg(test)]
-mod peer_tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// The incoming player's waveform on a handheld, scrolling while frames
-    /// come 5-25 ms apart (as measured on the R36): it is redrawn on a fixed
-    /// count of frames, so it moves the same amount every time it moves
-    /// (the old 30 Hz limit redrew it every 2nd or 3rd frame at random and
-    /// the scroll pulsed).  The overview, whose needle barely moves, is held
-    /// to 10 Hz; an unchanged picture is never redrawn.
-    #[test]
-    fn the_incoming_waveform_redraws_on_a_steady_beat_of_frames() {
-        let gaps = [5u64, 25, 12, 20, 9, 25, 15, 6, 22, 18, 11, 24];
-        for every in [1u32, 2] {
-            let t0 = Instant::now();
-            let (mut drawn, mut skipped, mut now) = (None::<(WaveformParams, Instant)>, 0u32, t0);
-            let mut redraws = Vec::new();
-            for (f, g) in gaps.iter().cycle().take(60).enumerate() {
-                now += Duration::from_millis(*g);
-                let mut p = <WaveformParams as bytemuck::Zeroable>::zeroed();
-                p.playhead_col = f as f32 * 2.5;
-                let stale = peer_stale(Kind::Wave, drawn.as_ref(), &p, skipped, every, now);
-                skipped = if stale { 0 } else { skipped + 1 };
-                if stale { drawn = Some((p, now)); redraws.push(f); }
-            }
-            let steps: std::collections::BTreeSet<usize> = redraws.windows(2).map(|w| w[1] - w[0]).collect();
-            assert_eq!(steps.into_iter().collect::<Vec<_>>(), vec![every as usize], "every {every}: redrawn at frames {redraws:?}");
-        }
-        // Not moving: drawn once.
-        let p = <WaveformParams as bytemuck::Zeroable>::zeroed();
-        let t = Instant::now();
-        assert!(!peer_stale(Kind::Wave, Some(&(p, t)), &p, 0, 1, t + Duration::from_secs(1)));
-        // The overview: at most 10 a second.
-        let mut q = p; q.playhead_col = 1.0;
-        assert!(!peer_stale(Kind::Overview, Some(&(p, t)), &q, 0, 1, t + Duration::from_millis(50)));
-        assert!(peer_stale(Kind::Overview, Some(&(p, t)), &q, 0, 1, t + Duration::from_millis(100)));
-    }
-}
