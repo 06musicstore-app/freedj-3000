@@ -124,7 +124,9 @@ renderer's second slot (`Renderer::set_peer`, `Viewports::peer`): the same
 shader / CPU rasteriser as the main waveform, fed the layer's own columns
 (`DualDeck::feed_peer` → `PeerKey::Local`). On one deck the same panel shows
 a Link player, its detail turned back into columns
-(`remotewave::peer_wave`). The flip resets the slot (`take_screen`).
+(`remotewave::peer_wave`). The flip resets the slot (`take_screen`). Where
+that player's playhead comes from (position packets, or its beats on older
+players) is in `docs/reference/remote-playhead.md`.
 
 ## Found on the way
 

@@ -295,7 +295,8 @@ Captured 2026-11-12 (memory cue, hot cues A and B, loop hot cue C):
   The region also keeps earlier loops in repeated blocks.
 - Absolute Position (0x0b, 60 bytes) goes unicast to each device that has
   announced, ~33 a second, never broadcast; a CDJ alone on the network
-  sends only announces and beats.
+  sends only announces and beats. Older players send none: see
+  `remote-playhead.md` for placing them from beats and status.
 - Beat packet BPM (0x5a) is the track's tempo; pitch (0x54) beside it.
   The heard tempo is their product.
 
