@@ -22,6 +22,7 @@
 //! | SELECT | held = SHIFT | |
 //! | START | MENU; SELECT + START quits | |
 //! | left stick ◀▶ | jog: bend (playing) / scrub (paused) | |
+//! | right stick ▲▼ | zoom in / out (held: steps on) | |
 
 use winit::keyboard::KeyCode;
 
@@ -32,6 +33,10 @@ pub const STICK_BEND: f32 = 0.08;
 pub const STICK_SCRUB_S: f32 = 1.0;
 /// Stick travel ignored around the centre (a worn stick rests off zero).
 const DEAD_ZONE: f32 = 0.15;
+/// The right stick zooms once pushed this far up or down…
+pub const ZOOM_TILT: f32 = 0.5;
+/// …and steps again this often while held.
+pub const ZOOM_REPEAT: std::time::Duration = std::time::Duration::from_millis(220);
 
 /// The stick past its dead zone, rescaled so the edge of the zone is 0 and
 /// full tilt still 1.

@@ -59,6 +59,7 @@ the panel. Four whole tracks need about 0.5 GB on a 1 GB unit.
 | L2 / R2 | memory cue CALL ◀ / ▶ | |
 | L3 (click the left stick) | BEAT JUMP ◀ | |
 | R3 | zoom in (SELECT held: out) | |
+| right stick ▲ / ▼ | zoom in / out (held: steps on) | |
 | SELECT | SHIFT while held | |
 | START | MENU | |
 | SELECT + START | quit | |

@@ -207,6 +207,10 @@ pub fn run(layers: &mut dyn crate::Layers) -> Result<()> {
                         open_pads.push(gc);
                     }
                 }
+                // SDL's y is down-positive: up is zoom in.
+                SdlEvent::ControllerAxisMotion { axis: sdl2::controller::Axis::RightY, value, .. } => {
+                    app.pad_zoom_axis(-(*value as f32) / i16::MAX as f32);
+                }
                 SdlEvent::ControllerAxisMotion { axis: sdl2::controller::Axis::LeftX, value, .. } => {
                     app.pad_axis(*value as f32 / i16::MAX as f32);
                 }

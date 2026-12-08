@@ -440,7 +440,7 @@ pub fn peer_panel_layout(r: Rect) -> PeerPanel {
 pub fn peer_panel(ctx: &egui::Context, d: Option<&crate::snapshot::PeerDeck>, l: &PeerPanel) {
     egui::Area::new(egui::Id::new("peer_panel")).fixed_pos(l.area.min).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
         let p = ui.painter();
-        p.rect_filled(l.header, 0.0, PANE);
+        p.rect_filled(l.header, 0.0, if d.is_some_and(|d| d.incoming) { INCOMING_PANE } else { PANE });
         p.hline(l.area.x_range(), l.area.min.y + 0.5, egui::Stroke::new(1.0, COLUMN));
         let u = l.area.width() / ASPECT.x;
         let cy = l.header.center().y;
@@ -456,6 +456,16 @@ pub fn peer_panel(ctx: &egui::Context, d: Option<&crate::snapshot::PeerDeck>, l:
         let b = Rect::from_min_size(l.header.min + egui::vec2(6.0 * u, 4.0 * u), egui::vec2(l.header.height() - 8.0 * u, l.header.height() - 8.0 * u));
         if d.master { p.rect_filled(b, 3.0 * u, BARS_ORANGE); } else { p.rect_stroke(b, 3.0 * u, egui::Stroke::new(1.5, if d.playing { TEXT } else { DIM })); }
         label(ui, b.center(), Align2::CENTER_CENTER, &d.badge, px, u, if d.master { BG } else { TEXT });
+        // Deck flip: where this deck is, plain from across the room. A band
+        // along the top and a tag by the badge: cyan INCOMING for a player
+        // on the network, grey LOCAL for a layer of this deck.
+        let (tag, tint) = if d.incoming { ("INCOMING · LINK", INCOMING) } else { ("LOCAL", DIM) };
+        p.rect_filled(Rect::from_min_max(l.area.min, Pos2::new(l.area.max.x, l.area.min.y + 7.0 * u)), 0.0, tint);
+        let tag_font = FontId::proportional(px * 0.72 * u);
+        let tag_w = ui.fonts(|f| f.layout_no_wrap(tag.to_string(), tag_font.clone(), BG).size().x) + 12.0 * u;
+        let chip = Rect::from_min_size(Pos2::new(b.max.x + 10.0 * u, cy - px * 0.5 * u), egui::vec2(tag_w, px * 1.0 * u));
+        if d.incoming { p.rect_filled(chip, 3.0 * u, tint); } else { p.rect_stroke(chip, 3.0 * u, egui::Stroke::new(1.0, tint)); }
+        p.text(chip.center(), Align2::CENTER_CENTER, tag, tag_font, if d.incoming { BG } else { tint });
         let secs = d.playhead_s.max(0.0);
         let time = format!("{:02}:{:02}", (secs / 60.0).floor() as u64, (secs % 60.0).floor() as u64);
         let bpm = d.bpm.map_or("--.-".to_string(), |b| format!("{b:.1}"));
@@ -465,7 +475,7 @@ pub fn peer_panel(ctx: &egui::Context, d: Option<&crate::snapshot::PeerDeck>, l:
         let bp = label(ui, Pos2::new(t.min.x - 28.0 * u, cy), Align2::RIGHT_CENTER, &bpm, px, u, TEXT);
         let tm = label(ui, Pos2::new(bp.min.x - 28.0 * u, cy), Align2::RIGHT_CENTER, &time, px, u, TEXT);
         // The title in what is left, cut short rather than run under them.
-        let title_x = b.max.x + 14.0 * u;
+        let title_x = chip.max.x + 12.0 * u;
         let room = (tm.min.x - 20.0 * u - title_x).max(0.0);
         let font = FontId::proportional(px * u);
         let mut title = d.title.clone();
@@ -473,6 +483,11 @@ pub fn peer_panel(ctx: &egui::Context, d: Option<&crate::snapshot::PeerDeck>, l:
         label(ui, Pos2::new(title_x, cy), Align2::LEFT_CENTER, title, px, u, TEXT);
     });
 }
+
+/// The incoming deck's colour (deck flip): a player on the network.
+const INCOMING: Color32 = Color32::from_rgb(0x2b, 0xc8, 0xe8);
+/// Its header, tinted so the change shows from across the room.
+const INCOMING_PANE: Color32 = Color32::from_rgb(0x0c, 0x34, 0x3e);
 
 fn label(ui: &Ui, pos: Pos2, a: Align2, s: impl ToString, px: f32, u: f32, c: Color32) -> Rect {
     ui.painter().text(pos, a, s, FontId::proportional(px * u), c)
@@ -904,6 +919,11 @@ fn draw_wave_view(ui: &Ui, snap: &DeckSnapshot, r: Rect, cx: f32, wave_w: f32, u
         let mut x = r.min.x;
         while x < r.max.x {
             let (a, b) = (first + (x - cx) / per_entry, first + (x + 1.0 - cx) / per_entry);
+            // Before the track starts there is nothing to draw.  (Clamped
+            // to 0 instead, every pixel there drew the first entry: a flat
+            // bar from the strip's left edge to the playhead of a deck near
+            // its start.)
+            if b <= 0.0 { x += 1.0; continue; }
             let (a, b) = ((a.floor().max(0.0)) as usize, (b.ceil().max(0.0)) as usize);
             if draw_rgb {
                 if a < rgb.len() {

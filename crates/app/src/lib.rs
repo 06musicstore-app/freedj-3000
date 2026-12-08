@@ -914,6 +914,10 @@ struct DeckApp {
     pad_stick_at:      Option<Instant>,
     /// Scrub ticks not yet whole.
     pad_carry:         f32,
+    /// The right stick up/down, -1..1 past its dead zone (up = +): track
+    /// zoom, a step at once and then one every `ZOOM_REPEAT` while held.
+    pad_zoom:          f32,
+    pad_zoom_at:       Option<Instant>,
     /// The enlarged waveform is being dragged and the transport was held for it.
     wave_hold_resume:  bool,
     /// Memory points (interleaved sample indices, sorted): rekordbox's from the
@@ -1400,6 +1404,8 @@ impl DeckApp {
             pad_stick:         0.0,
             pad_stick_at:      None,
             pad_carry:         0.0,
+            pad_zoom:          0.0,
+            pad_zoom_at:       None,
             wave_hold_resume:  false,
             transport:         Transport::new(cue_point),
             memory_cues,
@@ -2569,7 +2575,29 @@ impl DeckApp {
     /// proportion to the tilt, held while tilted, snapping back 150 ms after
     /// the stick centres, as a nudged CDJ wheel does.  Paused: it scrubs,
     /// up to `gamepad::STICK_SCRUB_S` of track a second at full tilt.
+    /// The right stick up/down (y up = +1): zoom, as R3 / SELECT+R3 do,
+    /// but held.
+    pub(crate) fn pad_zoom_axis(&mut self, y: f32) {
+        let was = self.pad_zoom;
+        self.pad_zoom = if y.abs() < gamepad::ZOOM_TILT { 0.0 } else { y.signum() };
+        if self.pad_zoom != was {
+            self.pad_zoom_at = None;   // a new push steps at once
+            self.pad_zoom_tick();
+        }
+    }
+
+    /// While the right stick is held up or down: a zoom step now and then
+    /// every `gamepad::ZOOM_REPEAT`.
+    fn pad_zoom_tick(&mut self) {
+        if self.pad_zoom == 0.0 { return }
+        let now = Instant::now();
+        if self.pad_zoom_at.is_some_and(|t| now.duration_since(t) < gamepad::ZOOM_REPEAT) { return }
+        self.pad_zoom_at = Some(now);
+        self.apply(Event::Ui(UiEvent::ZoomStep(self.pad_zoom as i32)));
+    }
+
     fn pad_stick_tick(&mut self) {
+        self.pad_zoom_tick();
         if self.pad_stick == 0.0 { return }
         let now = Instant::now();
         let dt = self.pad_stick_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
@@ -5387,6 +5415,7 @@ impl DeckApp {
         let heard = self.heard_pos(self.audio.position.load(Ordering::Relaxed), self.audio.in_flight.load(Ordering::Relaxed));
         snapshot::PeerDeck {
             badge: badge.to_string(),
+            incoming: false,
             title: self.shown_title(),
             playing: self.audio.playing.load(Ordering::Relaxed),
             master: self.link.master.load(Ordering::Relaxed),
@@ -5407,13 +5436,13 @@ impl DeckApp {
         let link = &self.link;
         let statuses = link.peer_status.lock().ok()?.clone();
         let me = link.player();
-        let p = wave_view_player(link).or_else(|| {
-            let mut ps: Vec<u8> = statuses.iter().filter(|(p, s)| **p != me && s.track_loaded).map(|(p, _)| *p).collect();
-            ps.sort();
-            ps.first().copied()
-        })?;
+        let peers = link.peers.lock().ok()?.clone();
+        let heard: std::collections::HashMap<u8, Instant> = link.peer_heard.lock().ok()?.iter().filter_map(|(p, h)| h.status_at.map(|t| (*p, t))).collect();
+        let own: Vec<std::net::Ipv4Addr> = opendeck_net::interfaces().into_iter().map(|i| i.ip).collect();
+        let master = link.master_player.load(Ordering::Relaxed) as u8;
+        let p = incoming_player(&statuses, &peers, &heard, &own, me, master, Instant::now())?;
         let st = statuses.get(&p).copied()?;
-        let ip = link.peers.lock().ok().and_then(|m| m.get(&p).copied())?;
+        let ip = peers.get(&p).copied()?;
         let db = self.browser.db_handle();
         let data = self.remote.waves.get(ip, me, st.track, db.clone(), remotewave::fetch_wave)?;
         let addr = Arc::as_ptr(&data) as usize;
@@ -5425,19 +5454,34 @@ impl DeckApp {
             if let (Some(r), Some((_, w, rb))) = (self.renderer.as_mut(), self.link_peer_cols.as_ref()) { r.set_peer(Some((w, rb.clone()))); }
             self.peer_key = Some(PeerKey::Link(addr));
         }
-        let (pos, at) = link.positions.lock().ok().and_then(|m| m.get(&p).copied())?;
-        let run = if st.playing { at.elapsed().as_secs_f64() * pos.pitch as f64 } else { 0.0 };
-        let playhead_s = self.remote.smooth_playhead(p, pos.playhead_ms as f64 / 1000.0 + run, pos.pitch as f64, st.playing);
+        // Where it is: a CDJ-3000's position packets; older players (an
+        // XDJ-1000MK2) only say which beat they are on, so from that beat's
+        // time in the track's grid, run on at its pitch since the status.
+        let (raw, pitch) = match link.positions.lock().ok().and_then(|m| m.get(&p).copied()) {
+            Some((pos, at)) => {
+                let run = if st.playing { at.elapsed().as_secs_f64() * pos.pitch as f64 } else { 0.0 };
+                (pos.playhead_ms as f64 / 1000.0 + run, pos.pitch as f64)
+            }
+            None => {
+                let beat = st.beat.filter(|b| *b > 0)? as usize;
+                let at = heard.get(&p).copied()?;
+                let t = data.beats.get(beat - 1)?.time_ms as f64 / 1000.0;
+                let run = if st.playing { at.elapsed().as_secs_f64() * st.pitch as f64 } else { 0.0 };
+                (t + run, st.pitch as f64)
+            }
+        };
+        let playhead_s = self.remote.smooth_playhead(p, raw, pitch, st.playing);
         let title = self.remote.infos.get(ip, me, st.track, db, remotewave::fetch_info).and_then(|d| d.meta.title.clone()).unwrap_or_default();
         let bpm = st.bpm.filter(|b| *b > 0.0);
         Some(snapshot::PeerDeck {
             badge: p.to_string(),
+            incoming: true,
             title,
             playing: st.playing,
             master: st.master,
             sync: false,
-            bpm: bpm.map(|b| b * pos.pitch),
-            tempo_pct: (pos.pitch - 1.0) * 100.0,
+            bpm: bpm.map(|b| b * pitch as f32),
+            tempo_pct: (pitch as f32 - 1.0) * 100.0,
             playhead_s,
             grid: data.beats.first().map(|b| (b.time_ms as f64 / 1000.0, bpm.unwrap_or(b.bpm), b.beat_in_bar.saturating_sub(1) as f32)),
             cols_per_s: opendeck_mediaserver::DETAIL_PER_SEC as f32,
@@ -5649,14 +5693,22 @@ impl DualDeck {
         let behind = letter(self.other);
         let (front, back) = self.layers();
         if front.handheld_panel {
-            let key = PeerKey::Local(back.path.clone(), back.waveform.len());
-            if front.peer_key.as_ref() != Some(&key) {
-                if let Some(r) = front.renderer.as_mut() { r.set_peer(Some((&back.waveform, back.rb_rgb.clone()))); }
-                front.peer_key = Some(key);
+            // Deck flip: a player coming in over Link (plug the cable in
+            // and the XDJ appears) takes the panel; with none (or the cable
+            // out, 4 s on) it is the layer behind, here.  The header says
+            // which: INCOMING or LOCAL.
+            if let Some(d) = front.link_peer() {
+                front.peer_deck = Some(d);
+            } else {
+                let key = PeerKey::Local(back.path.clone(), back.waveform.len());
+                if front.peer_key.as_ref() != Some(&key) {
+                    if let Some(r) = front.renderer.as_mut() { r.set_peer(Some((&back.waveform, back.rb_rgb.clone()))); }
+                    front.peer_key = Some(key);
+                }
+                front.peer_deck = Some(back.as_peer(behind));
             }
             // The panel is extra: the WAVEFORM view in the meter slot still
             // shows the layer behind, as a CDJ-3000 user expects (below).
-            front.peer_deck = Some(back.as_peer(behind));
         }
         let mut view = back.peer_view();
         if let Some(v) = &mut view {
@@ -6349,6 +6401,27 @@ pub fn follow_env() -> Option<u8> {
 
 /// Whose waveform the CDJ-3000 WAVEFORM view shows: the tempo master's, as
 /// on the unit; none with no master or when we are it.
+/// Which Link player counts as "incoming" for the panel under a handheld's
+/// screen: the tempo master, else the lowest-numbered player with a track,
+/// among the players heard from in the last [`INCOMING_FRESH`] (a cable
+/// pulled out drops them) and not at one of this machine's own addresses
+/// (a multi-layer deck's other layers are on Link too, from here).
+pub(crate) fn incoming_player(statuses: &std::collections::HashMap<u8, opendeck_link::prodj::Status>, peers: &std::collections::HashMap<u8, std::net::Ipv4Addr>,
+                              heard: &std::collections::HashMap<u8, Instant>, own: &[std::net::Ipv4Addr], me: u8, master: u8, now: Instant) -> Option<u8> {
+    let ok = |p: u8| p != me && p <= 6
+        && peers.get(&p).is_some_and(|ip| !own.contains(ip))
+        && heard.get(&p).is_some_and(|t| now.saturating_duration_since(*t) < INCOMING_FRESH)
+        && statuses.get(&p).is_some_and(|s| s.track_loaded);
+    if master != 0 && ok(master) { return Some(master); }
+    let mut ps: Vec<u8> = statuses.keys().copied().filter(|p| ok(*p)).collect();
+    ps.sort();
+    ps.first().copied()
+}
+
+/// A player not heard from for this long has left (players send status
+/// several times a second).
+const INCOMING_FRESH: Duration = Duration::from_secs(4);
+
 fn wave_view_player(link: &prodj::LinkState) -> Option<u8> {
     let p = link.master_player.load(Ordering::Relaxed) as u8;
     (p != 0 && p != link.player() && !link.master.load(Ordering::Relaxed)).then_some(p)
@@ -7017,6 +7090,43 @@ mod dual_deck_tests {
         let mut dual = DualDeck::new(vec![deck(2.0), deck(2.0)]);
         dual.flip_to(3);
         assert_eq!((dual.active, dual.other), (0, 1));
+    }
+
+    /// Deck flip, Dan's demo: the panel shows a player coming in over Link
+    /// (the XDJ, once the cable is in) rather than the layer behind, never
+    /// this deck's own other layers (on Link too, from our address), and
+    /// lets it go 4 s after it falls silent (the cable out).
+    #[test]
+    fn the_incoming_player_is_fresh_remote_and_loaded() {
+        use std::collections::HashMap;
+        use std::net::Ipv4Addr;
+        let now = Instant::now();
+        use opendeck_link::prodj::{PlayState, Status, TrackRef};
+        let st = |p: u8, loaded: bool| Status {
+            player: p, track: TrackRef { player: p, slot: 3, kind: 1, id: 1 }, play: PlayState::Paused,
+            playing: false, master: false, sync: false, on_air: false, pitch: 1.0, bpm: Some(128.0),
+            beat: Some(1), beat_in_bar: Some(1), handoff_to: None, track_loaded: loaded,
+            firmware: [0; 4], counter: 0, sync_counter: 0, active_loop: None,
+        };
+        let xdj = Ipv4Addr::new(192, 168, 68, 65);
+        let me = Ipv4Addr::new(192, 168, 68, 62);
+        let statuses: HashMap<u8, _> = [(2, st(2, true)), (4, st(4, true))].into();
+        let peers: HashMap<u8, Ipv4Addr> = [(2, xdj), (4, me)].into();
+        let heard: HashMap<u8, Instant> = [(2, now), (4, now)].into();
+        // We are player 3; 4 is our own other layer (our address): the XDJ.
+        assert_eq!(incoming_player(&statuses, &peers, &heard, &[me], 3, 0, now), Some(2));
+        // The cable out: no status from it for 5 s.
+        let stale: HashMap<u8, Instant> = [(2, now - Duration::from_secs(5)), (4, now)].into();
+        assert_eq!(incoming_player(&statuses, &peers, &stale, &[me], 3, 0, now), None, "back to the local layer");
+        // A player with nothing loaded isn't one to show.
+        let empty: HashMap<u8, _> = [(2, st(2, false))].into();
+        assert_eq!(incoming_player(&empty, &peers, &heard, &[me], 3, 0, now), None);
+        // The master first, of two remote players.
+        let statuses3: HashMap<u8, _> = [(1, st(1, true)), (2, st(2, true))].into();
+        let peers3: HashMap<u8, Ipv4Addr> = [(1, Ipv4Addr::new(192, 168, 68, 70)), (2, xdj)].into();
+        let heard3: HashMap<u8, Instant> = [(1, now), (2, now)].into();
+        assert_eq!(incoming_player(&statuses3, &peers3, &heard3, &[me], 3, 2, now), Some(2));
+        assert_eq!(incoming_player(&statuses3, &peers3, &heard3, &[me], 3, 0, now), Some(1));
     }
 
     /// An empty deck has nothing to show behind the other.
@@ -8992,6 +9102,27 @@ mod keyboard_tests {
 
     /// The left stick is the jog wheel: tilted while playing it bends the
     /// tempo in proportion and lets go when centred; paused it scrubs.
+    /// Dan, on the R36: "track zooming on the right analog stick". Up zooms
+    /// in, down out, a step at once and on while held; a nudge inside the
+    /// half-tilt does nothing.
+    #[test]
+    fn the_right_stick_zooms_and_repeats_while_held() {
+        let mut d = deck(4.0);
+        let z0 = d.zoom_level;
+        d.pad_zoom_axis(0.3);
+        assert_eq!(d.zoom_level, z0, "a nudge isn't a zoom");
+        d.pad_zoom_axis(1.0);
+        assert_eq!(d.zoom_level, z0 - 1, "up: one step in at once");
+        d.pad_zoom_axis(0.9);
+        assert_eq!(d.zoom_level, z0 - 1, "still up: no second step yet");
+        std::thread::sleep(gamepad::ZOOM_REPEAT + Duration::from_millis(20));
+        d.pad_stick_tick();
+        assert_eq!(d.zoom_level, z0.saturating_sub(2), "held: steps on");
+        d.pad_zoom_axis(0.0);
+        d.pad_zoom_axis(-1.0);
+        assert_eq!(d.zoom_level, z0.saturating_sub(2) + 1, "down: one step out at once");
+    }
+
     #[test]
     fn a_handheld_stick_bends_when_playing_and_scrubs_when_paused() {
         let mut d = deck(30.0);

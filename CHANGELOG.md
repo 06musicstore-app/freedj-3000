@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Deck flip: local or incoming, at a glance.** On a handheld's panel a
+  multi-layer deck now shows a player coming in over Link (plug the network
+  cable in and the XDJ takes the panel) instead of the layer behind, and
+  goes back to the layer 4 s after it falls silent. The header says which:
+  a cyan band, tinted header and INCOMING · LINK tag, or a grey LOCAL tag.
+  The deck's own other layers (on Link from the same address) never count
+  as incoming. An older player (XDJ-1000MK2) is placed from the beat number
+  in its status when it sends no position packets.
+- **Right stick zooms** on a handheld: up in, down out, stepping on while held.
 - **A root shell on the R36 over its USB cable** (USB Link): the OTG port
   becomes a USB network adapter and a root shell dials the computer;
   `deploy/r36/r36sh.py` runs commands and copies files (MD5-checked). The
@@ -107,6 +116,9 @@ All notable changes to this project will be documented in this file.
   opts out.
 
 ### Fixed
+- **A flat bar in the WAVEFORM strip** from its left edge to the playhead of
+  a deck near the start of its track (BLUE colours): every pixel before the
+  track's start drew its first column. Nothing is drawn there now.
 - **Dual deck on SDL (R36, Pi): keys pressed during a flip were lost.** A
   flip waited for the end of the input batch, so the keys and pad buttons
   after TAB (or the pad's flip) in the same batch went to the layer that had

@@ -287,6 +287,9 @@ pub struct RemoteInfoView {
 pub struct PeerDeck {
     /// "B", or a Link player's number.
     pub badge:      String,
+    /// A player on the network (true) or a layer of this deck (false): the
+    /// panel says which, plainly (deck flip: local or incoming).
+    pub incoming:   bool,
     pub title:      String,
     pub playing:    bool,
     pub master:     bool,
