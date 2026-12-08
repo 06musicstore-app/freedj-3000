@@ -65,7 +65,7 @@ config, no sshd), which is why it dials out.
 | Pad | SDL sees it as `play_joystick` |
 | Storage | internal eMMC `mmcblk0` (3.9 GB: EmuELEC; `/storage` = p5, 1.1 GB) and the card `mmcblk2` (one FAT partition, `EEROMS`, mounted as `/storage/roms`) |
 | Wi-Fi | **none fitted**: the device tree has the SDIO Wi-Fi slot (`sdio-pwrseq`, `wireless-bluetooth`) and the kernel probes it (`mmc1`), but nothing answers: no `wlan`, no `ieee80211` phy, no SDIO device. The scan is empty. USB dongles work once the port is a host: drivers for MediaTek `mt7601u`, `mt76x0u`, `mt76x2u`, `mt7663u`, firmware for Realtek `rtlwifi` / `rtw88`; connman, `wpa_supplicant`, `iw` |
-| USB Ethernet | **Realtek RTL8152 / RTL8153 only** (`CONFIG_USB_RTL8152=y`). No ASIX (`ax88179`, `ax8817x`), no generic CDC Ethernet/NCM: an ASIX AX88179B adapter enumerates fine and gets no interface. |
+| USB Ethernet | Built in: Realtek RTL8152 / RTL8153 only. **Added as modules** (below): ASIX AX88179 (A/B), CDC Ethernet, CDC NCM. With them Dan's AX88179B adapter came up as `eth0` and connman got an address. |
 
 Dan's card reports exactly 50 GiB while its partition was made for a "64 GB"
 card (the partition runs past the end): likely a fake-capacity card. Don't
@@ -109,6 +109,27 @@ What bit us, in the order it did:
   (powers off below 3.4 V when not charging).
 - ModemManager on the computer probes the ACM serial port for a while after
   each plug-in (it is "busy"); the network shell doesn't care.
+
+## Building kernel modules it lacks
+
+The kernel (`5.10.160-ge8de3988c23f-dirty`) is a vendor build from
+Rockchip's SDK; that commit isn't public. It has **no module signing and no
+symbol versioning**, so a module only has to carry the same version string,
+and the structs have to match. Rockchip's public `develop-5.10` at its last
+5.10.160 commit (`c575feaee97f`, 2023-11-07), configured with the device's
+own `/proc/config.gz`, matches: a rebuilt `mt7601u.ko` uses exactly the
+same 211 struct offsets as the device's copy.
+
+    git -C target/r36-kmod/linux fetch --depth 1 https://github.com/rockchip-linux/kernel c575feaee97f3c3f0d29ec8e5e4948e08f56cd61
+    # target/r36-kmod/config  ← the device's: deploy/r36/r36sh.py 'zcat /proc/config.gz | openssl base64 -A'
+    docker run --rm -v $PWD/target/r36-kmod:/k opendeck-cross-r36 sh -c \
+      'apt-get -qq update; apt-get -qq install -y flex bison bc libssl-dev libelf-dev python3 python-is-python3; sh /k/build.sh'
+
+`deploy/r36/kmod/build.sh` (copy it to `target/r36-kmod/`) builds `usbnet`,
+`ax88179_178a`, `cdc_ether`, `cdc_ncm`, `asix` and the `mt7601u` check
+module into `out/`. On the handheld they live in `/storage/opendeck-kmod/`;
+`remote.sh` loads them at boot. Other drivers the same way: add them to
+build.sh's `scripts/config` line.
 
 ## USB audio and MIDI
 

@@ -13,6 +13,13 @@ OD=/storage/roms/ports/opendeck
 B=$(command -v bash)
 S=$(command -v sh)
 
+# USB network drivers this kernel lacks (ASIX AX88179, CDC Ethernet/NCM),
+# built for it by deploy/r36/kmod/build.sh.  insmod refuses a module built
+# for another kernel, so after an EmuELEC update they just don't load.
+for m in usbnet ax88179_178a cdc_ether cdc_ncm; do
+  [ -f /storage/opendeck-kmod/$m.ko ] && insmod /storage/opendeck-kmod/$m.ko 2>/dev/null
+done
+
 if [ -z "$(cat /sys/kernel/config/usb_gadget/*/UDC 2>/dev/null)" ]; then
   for m in /sys/devices/platform/*/*usb2-phy*/otg_mode; do
     [ -e "$m" ] && echo host > "$m"
