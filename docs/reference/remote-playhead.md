@@ -94,10 +94,12 @@ Timing comes only from a beat packet or a position packet.
 
 ## Still open
 
-- The handheld redraws the incoming waveform at most 30 times a second
-  (`PEER_HZ` in `sdl_backend.rs`, to keep the CPU raster cheap on an A35),
-  so at 60 fps it moves every other frame. Moving the cached texture by the
-  playhead's motion in between would need the raster without its baked-in
-  playhead line.
+- Fixed in bd07bb7: the handheld redrew the incoming waveform at most 30
+  times a second, a time limit that, with frames 5-25 ms apart on the R36,
+  fell on every 2nd or 3rd frame at random and made the scroll pulse
+  ("waving"). It is now redrawn on a frame count (`OPENDECK_PEER_EVERY`,
+  default every frame). `RUST_LOG=incoming=debug` logs the clock and the
+  drawn playhead each frame. Don't leave that on: written to the SD card,
+  it caused 100 ms stalls.
 - The WAVEFORM strip could use `FollowClock` too, to show an XDJ's waveform
   there.
