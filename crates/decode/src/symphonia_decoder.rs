@@ -118,6 +118,9 @@ pub struct SymphoniaDecoder {
     decoded_rate: Option<u32>,
     /// MP3 / Vorbis: clip to full scale (see `clip`).
     clip:        bool,
+    /// Frames of encoder delay kept at the head of the decode (see `open`):
+    /// the format's seek timeline starts after them, ours before.
+    seek_shift:  u64,
 }
 
 impl SymphoniaDecoder {
@@ -198,6 +201,7 @@ impl SymphoniaDecoder {
         // -22.7 ms trimmed, 0.7 ms untrimmed; AAC was already untrimmed).
         // Vorbis is the exception: its first packet only primes the decoder,
         // and Symphonia 0.5 returned nothing for it; keep that.
+        let seek_shift = if gapless { 0 } else { track.delay.unwrap_or(0) as u64 };
         let dec_opts = AudioDecoderOptions::default().gapless(gapless);
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &dec_opts)
@@ -215,6 +219,7 @@ impl SymphoniaDecoder {
             tags,
             decoded_rate: None,
             clip: [CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_VORBIS].contains(&params.codec),
+            seek_shift,
         };
         // No channel count in the header (ALAC in MP4 has none): decode the
         // first packet and take the layout from it. Guessing stereo read a
@@ -318,6 +323,15 @@ impl Decoder for SymphoniaDecoder {
         // Anything still buffered from before the seek is stale.
         self.sample_buf = None;
         self.buf_pos = 0;
+        // Our timeline keeps the encoder delay; the format's seeks do not.
+        // Inside the delay: from the top, which decodes it as a full decode
+        // does.
+        let Some(sample) = sample.checked_sub(self.seek_shift).filter(|s| *s > 0) else {
+            self.format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::try_from_secs_f64(0.0).unwrap_or_default(), track_id: Some(self.track_id) })
+                .map_err(|e| DecodeError::Codec(e.to_string()))?;
+            self.decoder.reset();
+            return Ok(0);
+        };
         let ts = sample as f64 / self.sample_rate as f64;
         let time = Time::try_from_secs_f64(ts)
             .ok_or_else(|| DecodeError::Codec(format!("cannot seek to {ts} s")))?;
@@ -327,7 +341,7 @@ impl Decoder for SymphoniaDecoder {
         )
         .map_err(|e| DecodeError::Codec(e.to_string()))?;
         self.decoder.reset();
-        Ok(pos.actual_ts.get().max(0) as u64)
+        Ok(pos.actual_ts.get().max(0) as u64 + self.seek_shift)
     }
 
     fn sample_rate(&self) -> u32 { self.sample_rate }
