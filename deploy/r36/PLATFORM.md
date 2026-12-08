@@ -33,6 +33,27 @@ address, for when the handheld is on the network instead of the cable; then
 Everything USB Link tried is in `ports/opendeck/usblink.txt`; the dial-out's
 errors in `dial.txt`.
 
+## Staying connected without the cable (network)
+
+The port is a device (the cable to the computer) *or* a host (a hub with
+USB Ethernet / a Wi-Fi dongle, audio, MIDI): a hub can't do both. For a
+shell over the network, a boot service is installed on the handheld:
+
+- `/storage/.config/system.d/opendeck-remote.service` (enabled; EmuELEC
+  starts units there at boot) runs `ports/opendeck/remote.sh`: the port as a
+  host unless USB Link is up, and a root shell that dials each address in
+  `ports/opendeck/dial-hosts.txt` on port 4444, every 3 s.
+- On the computer: `R36SH_HOST=<its LAN address> deploy/r36/r36sh.py 'cmd'`.
+  Give the computer a fixed address (a DHCP reservation): the handheld dials
+  that number.
+- Installing it (once, over the USB shell): `--put` `remote.sh` and
+  `opendeck-remote.service` to those paths and `dial-hosts.txt` with the
+  computer's address, then `systemctl daemon-reload; systemctl enable
+  opendeck-remote`.
+
+There is no SSH server on this EmuELEC build (`ee_ssh.enabled=1` in its
+config, no sshd), which is why it dials out.
+
 ## The unit
 
 | | |
