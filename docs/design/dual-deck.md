@@ -17,8 +17,9 @@ waveform, labelled with its letter, title and tempo. **TAB** flips.
 
 **Up to four layers** (2026-12-07, Dan: "let's play with 4 decks in the
 flip"): `--deck-c` and `--deck-d` add layers C and D. TAB goes on to the
-next layer, Shift+TAB back, F1-F4 straight to one; on a pad the stick
-click (L3) goes on and SELECT + L3 back. The layer shown behind is the one
+next layer, Shift+TAB back, F1-F4 straight to one; on a pad L1 goes on
+and SELECT + L1 back (the left shoulder, under the finger that isn't on the
+jog stick; Dan, on the R36). The layer shown behind is the one
 you flipped from, not a fixed one: flipping back and forth between two shows
 each the other, which is the outgoing and incoming pair of Overdeck's deck
 flip. Each layer claims its own Link player number (a two-to-four-player
@@ -110,8 +111,7 @@ is what dual output is for.
 
 `sdl_backend::run` drives a `Layers`: one deck, or the `DualDeck`.
 `take_screen` moves an SDL host (its event pump, canvas and egui state) as
-it moves a winit window. TAB flips, and on a game controller the left-stick
-click (L3) does; the loop never sleeps past 50 ms so the layer behind gets
+it moves a winit window. TAB flips, and on a game controller L1 does; the loop never sleeps past 50 ms so the layer behind gets
 its tick. Under `OPENDECK_BARE_SCREEN` on a square panel the layer behind
 is in the WAVEFORM strip and the readouts below are the front layer's.
 

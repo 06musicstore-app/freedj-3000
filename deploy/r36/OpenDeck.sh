@@ -39,6 +39,12 @@ mkdir -p music
   cat /proc/asound/cards 2>/dev/null
   echo "-- input"
   grep -E '^N: ' /proc/bus/input/devices 2>/dev/null
+  echo "-- network"
+  ip -br addr 2>/dev/null || ifconfig -a 2>/dev/null
+  cat /sys/bus/usb/devices/*/product 2>/dev/null | sort | uniq -c
+  connmanctl services 2>/dev/null
+  dmesg 2>/dev/null | grep -iE 'usb [0-9]|cdc|r8152|ax88|asix|rndis|eth[0-9]|enx|link (is )?up' | tail -15
+  lsmod 2>/dev/null | grep -iE 'cdc|r8152|ax88|asix|usbnet'
   echo "-- memory"
   free -m 2>/dev/null
   echo "-- the binary"

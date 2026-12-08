@@ -35,8 +35,8 @@ PortMaster images have.
 - DJ Link over Wi-Fi, where the image brings Wi-Fi up.
 
 Two decks: add `--deck-b <track>` to the `./opendeck` line in
-`OpenDeck.sh` (up to four: `--deck-c`, `--deck-d`). The left-stick click
-flips to the next deck, SELECT + left-stick click to the one before; the
+`OpenDeck.sh` (up to four: `--deck-c`, `--deck-d`). L1 flips to the next
+deck, SELECT + L1 to the one before; the
 deck you flipped from plays on in the strip above the main waveform and in
 the panel. Four whole tracks need about 0.5 GB on a 1 GB unit.
 
@@ -47,12 +47,13 @@ the panel. Four whole tracks need about 0.5 GB on a 1 GB unit.
 | A | CUE (held = preview) | load / enter |
 | B | PLAY / PAUSE | back |
 | X | BROWSE | close BROWSE |
-| Y | SYNC | |
+| Y | SYNC | SOURCE |
 | D-pad ▲ / ▼ | tempo ±1 % | cursor |
 | D-pad ◀ / ▶ | jog nudge | back / enter |
-| L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: change the value) | |
+| L1 | multi deck: next deck (SELECT held: the one before) | |
+| R1 | BEAT JUMP ▶ (SELECT held: change the value) | |
 | L2 / R2 | memory cue CALL ◀ / ▶ | |
-| L3 (click the left stick) | multi deck: next layer (SELECT held: the one before) | |
+| L3 (click the left stick) | BEAT JUMP ◀ | |
 | R3 | zoom in (SELECT held: out) | |
 | SELECT | SHIFT while held | |
 | START | MENU | |

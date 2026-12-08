@@ -14,9 +14,10 @@
 //! | Y | SYNC | SOURCE |
 //! | D-pad ▲ / ▼ | tempo ±1 % | move the cursor |
 //! | D-pad ◀ / ▶ | jog nudge | back / enter |
-//! | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: the value) | |
+//! | L1 | multi deck: next layer (SELECT held: the one before) | |
+//! | R1 | BEAT JUMP ▶ (SELECT held: the value) | |
 //! | L2 / R2 | memory CALL ◀ / ▶ | |
-//! | L3 (click the jog stick) | multi deck: next layer (SELECT held: the one before) | |
+//! | L3 (click the jog stick) | BEAT JUMP ◀ | |
 //! | R3 | zoom in (SELECT held: out) | |
 //! | SELECT | held = SHIFT | |
 //! | START | MENU; SELECT + START quits | |
@@ -71,12 +72,12 @@ pub fn action(b: Button, list: bool, select_held: bool) -> Action {
         P::Down   => if list { K::ArrowDown } else { K::Minus },
         P::Left   => if list { K::Backspace } else { K::Comma },
         P::Right  => if list { K::Enter }     else { K::Period },
-        P::L1     => K::KeyW,
+        P::L1 if select_held => return Action::FlipBack,
+        P::L1     => return Action::Flip,
         P::R1     => K::KeyE,
         P::L2     => K::BracketLeft,
         P::R2     => K::BracketRight,
-        P::L3 if select_held => return Action::FlipBack,
-        P::L3     => return Action::Flip,
+        P::L3     => K::KeyW,
         P::R3 if select_held => K::KeyX,
         P::R3     => K::KeyZ,
         P::Select => K::ShiftLeft,
@@ -100,9 +101,11 @@ mod tests {
     }
 
     #[test]
-    fn the_jog_stick_click_flips_and_r3_zooms_both_ways() {
-        assert_eq!(action(Button::L3, false, false), Action::Flip);
-        assert_eq!(action(Button::L3, false, true), Action::FlipBack);
+    fn l1_flips_the_stick_click_jumps_back_and_r3_zooms_both_ways() {
+        assert_eq!(action(Button::L1, false, false), Action::Flip);
+        assert_eq!(action(Button::L1, false, true), Action::FlipBack);
+        assert_eq!(action(Button::L3, false, false), Action::Key(KeyCode::KeyW));
+        assert_eq!(action(Button::R1, false, false), Action::Key(KeyCode::KeyE));
         assert_eq!(action(Button::R3, false, false), Action::Key(KeyCode::KeyZ));
         assert_eq!(action(Button::R3, false, true), Action::Key(KeyCode::KeyX));
     }

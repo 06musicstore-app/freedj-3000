@@ -12,8 +12,8 @@ All notable changes to this project will be documented in this file.
   name before.)
 - **Up to four layers behind one screen**: `--deck-c` and `--deck-d` add
   layers C and D to the dual deck. TAB goes on to the next layer, Shift+TAB
-  back, F1-F4 straight to one; on a pad, the stick click goes on and SELECT
-  + stick click back. The layer you flipped from is the one shown behind
+  back, F1-F4 straight to one; on a pad, L1 goes on and SELECT + L1 back
+  (BEAT JUMP ◀ moved to the stick click). The layer you flipped from is the one shown behind
   (in the WAVEFORM strip and on a handheld's panel), so flipping between
   two shows each the other. Each layer is its own Link player.
 - **R36 handhelds** (RK3326: R36S, R36 Ultra and kin; not yet run on one):

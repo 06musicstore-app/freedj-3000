@@ -6972,7 +6972,7 @@ mod dual_deck_tests {
     }
 
     /// TAB goes on to the next layer, Shift+TAB back, F1-F4 straight to
-    /// one; the pad's stick click on, SELECT + stick click back.
+    /// one; the pad's L1 on, SELECT + L1 back.
     #[test]
     fn the_flip_keys() {
         assert_eq!(flip_key(KeyCode::Tab, false), Some(Flip::Next));
@@ -6982,7 +6982,7 @@ mod dual_deck_tests {
         assert_eq!(flip_key(KeyCode::Space, false), None);
         let mut d = deck(2.0);
         d.pad_input(gamepad::Button::Select, true);
-        d.pad_input(gamepad::Button::L3, true);
+        d.pad_input(gamepad::Button::L1, true);
         assert_eq!(d.flip_requested, Some(Flip::Back));
     }
 
