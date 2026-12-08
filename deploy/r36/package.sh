@@ -12,8 +12,9 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/opendeck/music"
 install -m 755 deploy/r36/OpenDeck.sh "$stage/OpenDeck.sh"
 install -m 755 deploy/r36/Terminal.sh "$stage/Terminal.sh"
+install -m 755 deploy/r36/UsbLink.sh "$stage/UsbLink.sh"
 install -m 755 "$bin" "$stage/opendeck/opendeck"
-cp deploy/r36/README.md "$stage/opendeck/README.md"
+cp deploy/r36/README.md deploy/r36/PLATFORM.md deploy/r36/settings.env.example "$stage/opendeck/"
 cp COPYING "$stage/opendeck/COPYING" 2>/dev/null || true
 # A fallback runtime: the build's own glibc 2.31, libstdc++, ALSA and SDL, for
 # a device whose OS has no 64-bit glibc (or an older one).  The launcher uses
@@ -29,5 +30,5 @@ chmod 755 "$stage/opendeck/lib/ld-linux-aarch64.so.1"
 rm -rf target/r36/port && mkdir -p target/r36/port && cp -r "$stage/." target/r36/port/
 out="$PWD/target/r36/opendeck-r36.zip"
 rm -f "$out"
-(cd "$stage" && zip -qr "$out" OpenDeck.sh Terminal.sh opendeck)
+(cd "$stage" && zip -qr "$out" OpenDeck.sh Terminal.sh UsbLink.sh opendeck)
 ls -la "$out"

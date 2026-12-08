@@ -14,5 +14,11 @@ chvt 1 2>/dev/null
   echo
 } > $tty
 cd /storage 2>/dev/null || cd /
-TERM=linux setsid -w bash -i < $tty > $tty 2>&1
+# (No setsid -w: EmuELEC's busybox setsid has no -w, and the script ended at
+# once.)  Errors go to opendeck/terminal.txt.
+here="$(cd "$(dirname "$0")" && pwd)"
+log=/tmp/terminal.txt; for d in "$here/opendeck" "$here/../ports/opendeck" /storage/roms/ports/opendeck; do [ -d "$d" ] && { log="$d/terminal.txt"; break; }; done
+{ date; ls /dev/input/by-id 2>&1; } > "$log"
+TERM=linux bash -i < $tty > $tty 2>>"$log"
+echo "bash ended: $?" >> "$log"; sync
 printf '\033c' > $tty

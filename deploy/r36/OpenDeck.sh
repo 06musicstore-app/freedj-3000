@@ -21,6 +21,16 @@ done
 cd "$GAMEDIR" || exit 1
 mkdir -p music
 
+# ── The OTG port as a host (USB Ethernet, audio, MIDI, keyboards) ────────────
+# EmuELEC leaves the RK3326's OTG port in device mode, where nothing plugged
+# into it is seen.  Host mode, unless USB Link has made it a device.
+if [ -z "$(cat /sys/kernel/config/usb_gadget/*/UDC 2>/dev/null)" ]; then
+  for m in /sys/devices/platform/*/*usb2-phy*/otg_mode /sys/devices/platform/*usb*/otg_mode; do
+    [ -e "$m" ] && echo host > "$m" 2>/dev/null
+  done
+  sleep 2   # the port's devices enumerate
+fi
+
 # ── Updates from a USB stick (no card swap) ──────────────────────────────────
 # A stick in the OTG port with an OpenDeck/ folder: OpenDeck/opendeck (a new
 # build) replaces this one, OpenDeck/OpenDeck.sh this launcher (next launch),
@@ -99,10 +109,25 @@ export OPENDECK_DVS=off
 export OPENDECK_MLOCK=0                      # 1 GB of RAM: don't pin the whole process
 export OPENDECK_IDLE_FPS=10                  # nothing moving: 10 frames a second, not 60 (one A35 core drew 60 flat out)
 export OPENDECK_LAUNCH_STREAM=1              # launch tracks load like BROWSE: playable in seconds
+export OPENDECK_LINK_SEND=1                  # a deck on DJ Link sends its status and beats, as a CDJ does
 export OPENDECK_AUTOPLAY=0                   # parked at the cue, as a CDJ after LOAD
 for m in /roms/music /storage/roms/music "$GAMEDIR/music"; do
   [ -d "$m" ] && { export OPENDECK_MUSIC="$m"; break; }
 done
+
+# ── Your settings (no keyboard on a handheld: a file on the card) ────────────
+# opendeck/controllers.toml: MIDI controllers (docs: control surfaces).
+# opendeck/settings.env: any OPENDECK_* setting, one a line, e.g.
+#   OPENDECK_AUDIO_DEVICE=Scarlett        a USB interface instead of the jack
+#   OPENDECK_LINK_IFACE=eth0              DJ Link on one interface
+#   OPENDECK_STRETCH=bungee               a better stretcher, if the CPU allows
+[ -f controllers.toml ] && export OPENDECK_CONTROLLERS="$GAMEDIR/controllers.toml"
+if [ -f settings.env ]; then
+  set -a; . ./settings.env; set +a
+  echo "-- settings.env: $(grep -v '^#' settings.env | grep . | tr '\n' ' ')" >> diag.txt
+fi
+echo "-- sound cards"  >> diag.txt; cat /proc/asound/cards >> diag.txt 2>&1
+echo "-- MIDI"         >> diag.txt; cat /proc/asound/seq/clients 2>/dev/null | grep -i client >> diag.txt
 
 # ── Where it runs from ───────────────────────────────────────────────────────
 # A FAT card is often mounted so nothing on it can run: then from a copy in

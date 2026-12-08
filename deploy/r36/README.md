@@ -1,5 +1,9 @@
 # OpenDeck on the R36 handhelds
 
+
+A root shell over the USB cable, and what this hardware and EmuELEC are
+like: [PLATFORM.md](PLATFORM.md).
+
 The RK3326 handhelds (R36S 640×480, R36 Ultra 720×720, and the other
 clones), on ArkOS, dArkOS, ROCKNIX or a stock image with PortMaster.
 Status: **builds; not yet run on a device.**

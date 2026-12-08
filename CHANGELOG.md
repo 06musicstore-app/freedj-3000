@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **A root shell on the R36 over its USB cable** (USB Link): the OTG port
+  becomes a USB network adapter and a root shell dials the computer;
+  `deploy/r36/r36sh.py` runs commands and copies files (MD5-checked). The
+  platform's quirks, the shell recipe and the hardware are in
+  `deploy/r36/PLATFORM.md`.
+- **R36 USB devices**: the launcher puts the OTG port in host mode (EmuELEC
+  leaves it a device, so nothing plugged in was seen), reads
+  `opendeck/settings.env` (e.g. `OPENDECK_AUDIO_DEVICE` for a USB interface)
+  and `opendeck/controllers.toml`, and DJ Link sends (status, beats), as a
+  CDJ does.
 - **One AES67 stream per layer**: with `OPENDECK_OUT=aes67`, a multi-layer
   deck sends each layer as its own stream, `OpenDeck <host> A` … `D`, layer
   i to the group's last number + i, so each lands on its own mixer channel.
