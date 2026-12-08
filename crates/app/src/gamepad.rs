@@ -11,7 +11,7 @@
 //! | A | CUE (held = preview) | load / enter |
 //! | B | PLAY / PAUSE | back |
 //! | X | BROWSE | BROWSE (toggle off) |
-//! | Y | SYNC | — |
+//! | Y | SYNC | SOURCE |
 //! | D-pad ▲ / ▼ | tempo ±1 % | move the cursor |
 //! | D-pad ◀ / ▶ | jog nudge | back / enter |
 //! | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: the value) | |
@@ -66,7 +66,7 @@ pub fn action(b: Button, list: bool, select_held: bool) -> Action {
         P::A      => K::Enter,
         P::B      => if list { K::Backspace } else { K::Space },
         P::X      => K::KeyB,
-        P::Y      => if list { return Action::Nothing } else { K::KeyY },
+        P::Y      => if list { K::KeyO } else { K::KeyY },
         P::Up     => if list { K::ArrowUp }   else { K::Equal },
         P::Down   => if list { K::ArrowDown } else { K::Minus },
         P::Left   => if list { K::Backspace } else { K::Comma },
@@ -95,6 +95,8 @@ mod tests {
         assert_eq!(action(Button::Down, false, false), Action::Key(KeyCode::Minus));
         assert_eq!(action(Button::B, true, false), Action::Key(KeyCode::Backspace));
         assert_eq!(action(Button::B, false, false), Action::Key(KeyCode::Space));
+        // No SOURCE button on a handheld: Y is it on the list screens.
+        assert_eq!(action(Button::Y, true, false), Action::Key(KeyCode::KeyO));
     }
 
     #[test]

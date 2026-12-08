@@ -1246,6 +1246,10 @@ impl DeckApp {
         settings:     settings::Settings,
     ) -> Self {
         let mut browser = Browser::new(browse_root.as_deref().unwrap_or(&path), std::sync::Arc::clone(&link));
+        // A music folder named for this deck (the handhelds' launcher names
+        // one) is the source from the start: the pad has no SOURCE button
+        // to pick it with.
+        if std::env::var_os("OPENDECK_MUSIC").is_some() && browse_root.is_some() { browser.wake(); }
         browser.load_positions();
         let loaded = path.is_file().then(|| Load::Local { path: std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()), analyze: None });
         let mut browser = browser;
@@ -6403,7 +6407,13 @@ pub fn run_on(cfg: Config, platform: Platform) -> Result<()> {
 /// Everything `run` sets up before the window: the audio, the analysis, Link,
 /// the servers, the input bus.  The returned deck owns all of it.
 fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
-    let track        = cfg.track;
+    let mut track    = cfg.track;
+    // OPENDECK_LAUNCH_STREAM=1: the track given at launch loads as a BROWSE
+    // LOAD does (playable a few seconds past its cue, the rest decoding
+    // behind it), instead of whole and analysed before the window opens:
+    // seconds instead of tens of seconds on a small board.
+    let launch_stream = std::env::var("OPENDECK_LAUNCH_STREAM").as_deref() == Ok("1") && cfg.host.is_none();
+    let streamed = if launch_stream { track.take() } else { None };
     let browse_root  = cfg.browse_root;
     // Pro DJ Link player numbers: 1-4 is the universal space (CDJ-2000/NXS2,
     // XDJ, mixed rigs). The CDJ-3000 raised it to 6, but ONLY when every linked
@@ -6637,6 +6647,9 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     app.guards.push(Box::new(_stemd));
     app.guards.push(Box::new(_prodj));
     app.guards.push(Box::new(_prodj_tx));
+    if let Some(p) = streamed {
+        if let Err(e) = app.load_track(&p, None) { log::warn!("launch track {}: {e:#}", p.display()); }
+    }
     Ok(app)
 }
 

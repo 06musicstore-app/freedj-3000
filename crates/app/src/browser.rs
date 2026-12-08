@@ -1891,6 +1891,14 @@ impl Browser {
         if on_stick { SourceTile::Usb } else { SourceTile::Folder }
     }
 
+    /// The music folder is the source from the start (one was named for
+    /// this deck, `OPENDECK_MUSIC`): BROWSE lists it at once, as a unit with a
+    /// stick already in.
+    pub fn wake(&mut self) {
+        self.idle = false;
+        self.rebuild();
+    }
+
     /// The LINK source key: jump to the list of linked players (from wherever
     /// the browser is).
     pub fn go_link(&mut self) {
