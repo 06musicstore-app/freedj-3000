@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Splits `track` (interleaved stereo at 44.1 kHz) into `bank`.
-pub type SplitFn = Arc<dyn Fn(&Arc<Vec<f32>>, &Job, &StemBank) -> Result<()> + Send + Sync>;
+pub type SplitFn = Arc<dyn Fn(&Arc<crate::pcm::Pcm>, &Job, &StemBank) -> Result<()> + Send + Sync>;
 
 /// Set while this device's own deck is splitting a track: a split for a
 /// player waits for it, and one under way gives way (the deck always comes
@@ -203,7 +203,7 @@ impl LiveStems {
             if m.state == live::State::Complete && same { return Ok(m.pages()); }
         }
         while self.local.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(250)); }
-        let track = Arc::new(decode_44k1(path)?);
+        let track = Arc::new(crate::pcm::Pcm::new(decode_44k1(path)?));
         let frames = track.len() / 2;
         self.make_room(id, bank_bytes(frames as u64));
         let mut w = LiveWriter::create(&self.cdjmods, id, frames as u64, HEADROOM_DB)?;
@@ -390,7 +390,7 @@ mod tests {
 
         for deck_sr in [44_100u32, 48_000] {
             let (s, sr, _, _) = crate::audio::decode_file(&file).unwrap();
-            let track = Arc::new(crate::audio::resample_interleaved(&s, 2, sr, deck_sr).unwrap());
+            let track = Arc::new(crate::pcm::Pcm::new(crate::audio::resample_interleaved(&s, 2, sr, deck_sr).unwrap()));
             let job = Arc::new(Job { playhead: Some(Arc::new(std::sync::atomic::AtomicU64::new(0))), ..Default::default() });
             let (j, t) = (Arc::clone(&job), Arc::clone(&track));
             let mut m = media();
@@ -417,7 +417,7 @@ mod tests {
         let plain = opendeck_nfs::server::NfsServer::start(opendeck_nfs::server::Tree::scan(music.path()).unwrap(), "/C/", 0, 0).unwrap();
         let mut m = crate::stems::NfsMedia::mount_at(std::net::Ipv4Addr::LOCALHOST, plain.portmap, "/C/").unwrap();
         let t0 = opendeck_types::time::Instant::now();
-        let track = Arc::new(vec![0f32; 1000]);
+        let track = Arc::new(crate::pcm::Pcm::new(vec![0f32; 1000]));
         assert!(crate::stems::live_from(&mut m, 1, &track, 44_100, &Job::default(), Duration::from_secs(10)).unwrap().is_none());
         assert!(t0.elapsed() < Duration::from_secs(1));
     }
@@ -462,7 +462,7 @@ mod tests {
         srv.tree.overlay("CDJMODS", &mods).unwrap();
         srv.tree.on_miss(live.hook());
 
-        let track = Arc::new(pcm.iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>());
+        let track = Arc::new(crate::pcm::Pcm::new(pcm.iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>()));
         let head = Arc::new(std::sync::atomic::AtomicU64::new(44_100 * 2 * 6));
         let job = Arc::new(Job { playhead: Some(Arc::clone(&head)), ..Default::default() });
         let (j, t) = (Arc::clone(&job), Arc::clone(&track));
@@ -549,7 +549,7 @@ mod tests {
 
         // A player reading it; the deck starts a split; the player's split
         // stops, and the player is told no stems (it splits itself).
-        let track = Arc::new(vec![0f32; frames * 2]);
+        let track = Arc::new(crate::pcm::Pcm::new(vec![0f32; frames * 2]));
         let mut m = crate::stems::NfsMedia::mount_at(std::net::Ipv4Addr::LOCALHOST, srv.portmap, "/C/").unwrap();
         let job = Arc::new(Job::default());
         let (j, t) = (Arc::clone(&job), Arc::clone(&track));
@@ -581,7 +581,7 @@ mod tests {
         srv.tree.on_miss(live.hook());
         let (s, sr, ch, _) = crate::audio::decode_file(&file).unwrap();
         assert_eq!(ch, 2);
-        let track = Arc::new(crate::audio::resample_interleaved(&s, 2, sr, 48_000).unwrap());
+        let track = Arc::new(crate::pcm::Pcm::new(crate::audio::resample_interleaved(&s, 2, sr, 48_000).unwrap()));
         let job = Job { playhead: Some(Arc::new(std::sync::atomic::AtomicU64::new(0))), ..Default::default() };
         let mut m = crate::stems::NfsMedia::mount_at(std::net::Ipv4Addr::LOCALHOST, srv.portmap, "/C/").unwrap();
         let t0 = opendeck_types::time::Instant::now();
@@ -640,7 +640,7 @@ mod tests {
         let mut m = crate::stems::NfsMedia::mount_at(std::net::Ipv4Addr::LOCALHOST, srv.portmap, "/C/").unwrap();
         let e = crate::stems::link_entry(&mut m, "/Contents/t.wav", Some(3)).unwrap().expect("found by our ID through index-v2");
         assert_eq!(e.sample_rate, 96_000);
-        let track = Arc::new(pcm.iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>());
+        let track = Arc::new(crate::pcm::Pcm::new(pcm.iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>()));
         let bank = crate::stems::build(&mut m, &e, &track, 44_100, 2, None).unwrap();
         assert!(bank.complete());
         let drums = bank.stem_levels(0);

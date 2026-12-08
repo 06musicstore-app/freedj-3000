@@ -231,7 +231,7 @@ pub struct AudioHandle {
     /// Interleaved f32 PCM from the decoded file.  Swappable so a new track
     /// can be loaded at runtime without tearing down the audio thread/stream:
     /// the processor loads the current buffer once per block (lock-free).
-    pub samples:     Arc<ArcSwap<Vec<f32>>>,
+    pub samples:     Arc<ArcSwap<crate::pcm::Pcm>>,
     /// Current source read position in samples (not frames).
     /// Updated by the processor thread; read by renderer for waveform scroll.
     pub position:    Arc<AtomicU64>,
@@ -414,7 +414,7 @@ impl AudioHandle {
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// The currently-loaded sample buffer (cheap Arc clone).
-    pub fn current(&self) -> Arc<Vec<f32>> { self.samples.load_full() }
+    pub fn current(&self) -> Arc<crate::pcm::Pcm> { self.samples.load_full() }
 
     /// Swap in a freshly-decoded track and rewind to the start.  The processor
     /// picks up the new buffer on its next block; resetting `position` to 0
@@ -424,7 +424,7 @@ impl AudioHandle {
     /// The new track must match the running device configuration: same sample
     /// rate and channel count.  Resampling is WORKSTREAMS A1; until then a
     /// mismatch is refused rather than played at the wrong pitch or corrupted.
-    pub fn load_samples(&self, new: Arc<Vec<f32>>, sample_rate: u32, channels: u8) -> Result<()> {
+    pub fn load_samples(&self, new: Arc<crate::pcm::Pcm>, sample_rate: u32, channels: u8) -> Result<()> {
         if sample_rate != self.sample_rate || channels != self.channels {
             anyhow::bail!(
                 "track is {}Hz/{}ch but the deck is running {}Hz/{}ch —                  resampling/channel-convert not yet implemented (A1)",
@@ -446,7 +446,7 @@ impl AudioHandle {
     /// track long before it has read the whole file.  `total` is the
     /// expected length in samples (0 = unknown).  [`extend_samples`]
     /// (Self::extend_samples) swaps in longer buffers as they arrive.
-    pub fn load_streaming(&self, prefix: Arc<Vec<f32>>, total: u64, sample_rate: u32, channels: u8) -> Result<()> {
+    pub fn load_streaming(&self, prefix: Arc<crate::pcm::Pcm>, total: u64, sample_rate: u32, channels: u8) -> Result<()> {
         self.load_samples(prefix, sample_rate, channels)?;
         self.total_hint.store(total, Ordering::Relaxed);
         self.complete.store(false, Ordering::Release);
@@ -456,7 +456,7 @@ impl AudioHandle {
     /// More of a streaming track: `longer` starts with the samples already
     /// loaded, so positions, loops and cues stay where they are; the
     /// processor picks it up on its next block.  `done` = the whole track.
-    pub fn extend_samples(&self, longer: Arc<Vec<f32>>, done: bool) {
+    pub fn extend_samples(&self, longer: Arc<crate::pcm::Pcm>, done: bool) {
         debug_assert!(longer.len() >= self.decoded_len(), "a streaming buffer only grows");
         self.samples.store(longer);
         if done {
@@ -528,7 +528,7 @@ impl AudioHandle {
             log::info!("resampled start-up track {file_sr} → {device_sr} Hz in {:.2}s", t0.elapsed().as_secs_f32());
             file_sr = device_sr;
         }
-        let samples = Arc::new(ArcSwap::from_pointee(decoded));
+        let samples = Arc::new(ArcSwap::from_pointee(crate::pcm::Pcm::new(decoded)));
 
         // ── 3. Shared state ────────────────────────────────────────────────────
         let position   = Arc::new(AtomicU64::new(0));
@@ -640,7 +640,7 @@ impl AudioHandle {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn assemble(samples: Arc<ArcSwap<Vec<f32>>>, position: Arc<AtomicU64>, playing: Arc<AtomicBool>, proc_thread: Option<thread::Thread>,
+    fn assemble(samples: Arc<ArcSwap<crate::pcm::Pcm>>, position: Arc<AtomicU64>, playing: Arc<AtomicBool>, proc_thread: Option<thread::Thread>,
                 speed: Arc<AtomicU32>, key_lock: Arc<AtomicBool>, key_shift: Arc<AtomicI32>, loop_start: Arc<AtomicU64>, loop_end: Arc<AtomicU64>,
                 loop_active: Arc<AtomicBool>, source_consumed: Arc<AtomicU64>, in_flight: Arc<AtomicU64>,
                 seek_request: Arc<AtomicU64>, jump: JumpShared, scrub: ScrubShared, stems: Arc<StemControl>, stats: Arc<AudioStats>,
@@ -708,7 +708,7 @@ impl StreamParts {
 #[derive(Clone)]
 struct DvsParts {
     shared: Arc<crate::dvs::DvsShared>,
-    samples: Arc<ArcSwap<Vec<f32>>>,
+    samples: Arc<ArcSwap<crate::pcm::Pcm>>,
     position: Arc<AtomicU64>,
     in_flight: Arc<AtomicU64>,
     seek_request: Arc<AtomicU64>,
@@ -727,7 +727,7 @@ impl DvsParts {
     #[cfg(test)]
     fn idle() -> DvsParts {
         DvsParts {
-            shared: Default::default(), samples: Arc::new(ArcSwap::from_pointee(Vec::new())), position: Default::default(),
+            shared: Default::default(), samples: Arc::new(ArcSwap::from_pointee(crate::pcm::Pcm::empty())), position: Default::default(),
             in_flight: Default::default(), seek_request: Arc::new(AtomicU64::new(NO_SEEK)), loop_start: Default::default(),
             loop_end: Default::default(), loop_active: Default::default(), reading_rev: Default::default(), file_ch: 2, sample_rate: 48_000,
         }
@@ -1348,7 +1348,7 @@ mod loop_read_tests {
         let d = AudioHandle::open(Box::new(HostOut { sample_rate: sr, slot: Arc::clone(&slot) }), None).unwrap();
         // A ramp: each sample says which frame it is (1e-5 per frame).
         let track: Vec<f32> = (0..sr as usize * 10).flat_map(|i| { let v = i as f32 * 1e-5; [v, v] }).collect();
-        d.load_samples(Arc::new(track), sr, 2).unwrap();
+        d.load_samples(Arc::new(crate::pcm::Pcm::new(track)), sr, 2).unwrap();
         let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
         let mut buf = vec![0f32; sr as usize / 100 * 2];   // 10 ms
         let heard = |b: &[f32]| -> Vec<f64> { b.chunks(2).map(|f| f[0] as f64 * 1e5).collect() };
@@ -1494,7 +1494,7 @@ impl ScrubParts {
 struct ScrubRender {
     shared: ScrubShared,
     stems:  Arc<StemControl>,
-    samples: Arc<ArcSwap<Vec<f32>>>,
+    samples: Arc<ArcSwap<crate::pcm::Pcm>>,
     playing: Arc<AtomicBool>,
     seek_request: Arc<AtomicU64>,
     file_ch: usize,
@@ -1603,7 +1603,7 @@ pub(crate) enum Wait {
 /// seeks), time-stretches it, and fills the ring the output plays from.
 /// Driven by [`step`](Self::step), one move at a time.
 pub(crate) struct Processor {
-    samples:    Arc<ArcSwap<Vec<f32>>>,
+    samples:    Arc<ArcSwap<crate::pcm::Pcm>>,
     position:   Arc<AtomicU64>,
     playing:    Arc<AtomicBool>,
     speed:      Arc<AtomicU32>,
@@ -1692,7 +1692,7 @@ struct Pending {
 impl Processor {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        samples:    Arc<ArcSwap<Vec<f32>>>,
+        samples:    Arc<ArcSwap<crate::pcm::Pcm>>,
         position:   Arc<AtomicU64>,
         playing:    Arc<AtomicBool>,
         speed:      Arc<AtomicU32>,
@@ -2676,7 +2676,7 @@ mod host_output_tests {
             let s = 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin();
             [s, s]
         }).collect();
-        deck.load_samples(Arc::new(tone), 44_100, 2).unwrap();
+        deck.load_samples(Arc::new(crate::pcm::Pcm::new(tone)), 44_100, 2).unwrap();
         deck.set_playing(true);
         assert!(pull(&mut out, 40) > 0.3, "PLAY: the host hears the track");
 
@@ -2701,7 +2701,7 @@ mod host_output_tests {
             let s = 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin();
             [s, s]
         }).collect();
-        a.load_samples(Arc::new(tone), 44_100, 2).unwrap();
+        a.load_samples(Arc::new(crate::pcm::Pcm::new(tone)), 44_100, 2).unwrap();
         a.set_playing(true);
         b.set_playing(true);
         let (mut pa, mut pb) = (0f32, 0f32);
@@ -2798,7 +2798,7 @@ mod reverse_tests {
             let s = 0.5 * (i as f32 * 110.0 * std::f32::consts::TAU / sr as f32).sin();
             [s, s]
         }).collect();
-        deck.load_samples(Arc::new(tone), sr as u32, 2).unwrap();
+        deck.load_samples(Arc::new(crate::pcm::Pcm::new(tone)), sr as u32, 2).unwrap();
         deck.seek(5 * sr as u64 * 2);   // room to play backwards (it stops at the start)
         deck.set_playing(true);
         let mut buf = vec![0f32; 512 * 2];
@@ -2845,7 +2845,7 @@ mod seek_while_playing_tests {
             let s = 0.5 * (i as f32 * 110.0 * std::f32::consts::TAU / sr as f32).sin();
             [s, s]
         }).collect();
-        deck.load_samples(Arc::new(tone), sr as u32, 2).unwrap();
+        deck.load_samples(Arc::new(crate::pcm::Pcm::new(tone)), sr as u32, 2).unwrap();
         deck.set_playing(true);
         let mut buf = vec![0f32; 512 * 2];
         let mut pull = |n: usize, rec: &mut Vec<f32>| for _ in 0..n {
@@ -2931,7 +2931,7 @@ mod seek_while_playing_tests {
             }
             k += 1.0;
         }
-        deck.load_samples(Arc::new(track), sr as u32, 2).unwrap();
+        deck.load_samples(Arc::new(crate::pcm::Pcm::new(track)), sr as u32, 2).unwrap();
         deck.speed.store(speed.to_bits(), Ordering::Relaxed);
         deck.key_lock.store(true, Ordering::Relaxed);
         deck.set_playing(true);

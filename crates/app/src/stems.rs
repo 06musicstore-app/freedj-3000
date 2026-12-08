@@ -45,7 +45,7 @@ pub const ROLES: [Role; 3] = Role::STEMS;
 /// the samples are atomics so the audio thread can read them while it
 /// writes.
 pub struct StemBank {
-    track: Weak<Vec<f32>>,
+    track: u64,
     /// Interleaved stereo i16, same length as the track's samples.
     data: [Box<[AtomicI16]>; 3],
     /// Samples written in each page.
@@ -85,10 +85,10 @@ pub const PAGE: usize = PAGE_FRAMES * 2;
 fn atomics(v: Vec<i16>) -> Box<[AtomicI16]> { v.into_iter().map(AtomicI16::new).collect() }
 
 impl StemBank {
-    fn with_data(track: &Arc<Vec<f32>>, data: [Box<[AtomicI16]>; 3], offset_frames: isize, prepared: bool) -> StemBank {
+    fn with_data(track: &Arc<crate::pcm::Pcm>, data: [Box<[AtomicI16]>; 3], offset_frames: isize, prepared: bool) -> StemBank {
         let n = data[0].len();
         StemBank {
-            track: Arc::downgrade(track), data,
+            track: track.id(), data,
             pages: (0..n.div_ceil(PAGE)).map(|_| AtomicU32::new(0)).collect(),
             ready: AtomicUsize::new(0), cursor: AtomicUsize::new(0),
             offset_frames, waves: OnceLock::new(), prepared, scale: 1.0,
@@ -96,7 +96,7 @@ impl StemBank {
     }
 
     /// A complete bank (its waveforms come with [`finish`](Self::finish)).
-    pub fn new(track: &Arc<Vec<f32>>, data: [Vec<i16>; 3], offset_frames: isize) -> StemBank {
+    pub fn new(track: &Arc<crate::pcm::Pcm>, data: [Vec<i16>; 3], offset_frames: isize) -> StemBank {
         let n = data.iter().map(Vec::len).min().unwrap_or(0);
         let b = StemBank::with_data(track, data.map(|mut v| { v.truncate(n); atomics(v) }), offset_frames, true);
         b.mark_ready_from(0);
@@ -105,14 +105,14 @@ impl StemBank {
 
     /// An empty bank for `track`, to be filled with [`write`](Self::write)
     /// or [`append`](Self::append).
-    pub fn filling(track: &Arc<Vec<f32>>) -> StemBank {
+    pub fn filling(track: &Arc<crate::pcm::Pcm>) -> StemBank {
         let n = track.len();
         StemBank::with_data(track, std::array::from_fn(|_| (0..n).map(|_| AtomicI16::new(0)).collect()), 0, false)
     }
 
     /// An empty bank for a split on the device: stored with headroom
     /// ([`SPLIT_SCALE`]).
-    pub fn filling_split(track: &Arc<Vec<f32>>) -> StemBank {
+    pub fn filling_split(track: &Arc<crate::pcm::Pcm>) -> StemBank {
         StemBank { scale: SPLIT_SCALE, ..StemBank::filling(track) }
     }
 
@@ -122,9 +122,10 @@ impl StemBank {
         self.data[s].iter().map(|v| v.load(Ordering::Relaxed) as f32 * k).collect()
     }
 
-    /// Built for exactly this sample buffer (the one the deck is playing)?
-    pub fn is_for(&self, track: &Arc<Vec<f32>>) -> bool {
-        std::ptr::eq(self.track.as_ptr(), Arc::as_ptr(track))
+    /// Built for this track (the one the deck is playing)?  By the track's
+    /// id: the buffer holding it changes while it loads.
+    pub fn is_for(&self, track: &crate::pcm::Pcm) -> bool {
+        self.track != 0 && self.track == track.id()
     }
 
     pub fn len(&self) -> usize { self.data[0].len() }
@@ -529,7 +530,7 @@ fn spawn_marks_worker() -> (std::sync::mpsc::Sender<MarkKey>, std::sync::mpsc::R
 /// `deck_sr`, stereo).  `Ok(None)`: the file has no prepared stems.  With a
 /// `job`, the bank is published there as soon as it starts filling, so the
 /// deck plays the stems read so far (see [`build`]).
-pub fn load_local(file: &Path, track: &Arc<Vec<f32>>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
+pub fn load_local(file: &Path, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
     let Some((root, rel)) = find_stick(file) else { return Ok(None) };
     let mut media = oc::DirMedia::new(&root);
     let Some(entry) = entry_for(&root, &rel)? else { return Ok(None) };
@@ -632,12 +633,12 @@ pub fn link_entry(media: &mut dyn oc::Media, rel: &str, id: Option<u32>) -> Resu
 /// stock or modded: only files are read.  `source_sha256` is not checked
 /// (that would mean reading the track a second time); the alignment check
 /// still refuses stems made from a different file.
-pub fn load_link(stick: &LinkStick, track: &Arc<Vec<f32>>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
+pub fn load_link(stick: &LinkStick, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
     let mut media = NfsMedia::connect(stick.ip, stick.export)?;
     load_from(&mut media, stick, track, deck_sr, ch, job)
 }
 
-fn load_from(media: &mut dyn oc::Media, stick: &LinkStick, track: &Arc<Vec<f32>>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
+fn load_from(media: &mut dyn oc::Media, stick: &LinkStick, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Option<Arc<StemBank>>> {
     let t0 = opendeck_types::time::Instant::now();
     let rel = if stick.rel.starts_with('/') { stick.rel.clone() } else { format!("/{}", stick.rel) };
     let Some(entry) = link_entry(media, &rel, stick.id)? else { return Ok(None) };
@@ -658,7 +659,7 @@ const LIVE_START: std::time::Duration = std::time::Duration::from_secs(10);
 /// arrive, converted to the deck's rate as a prepared bank is.  The
 /// source's decode of the same file is the deck's timeline (offset 0).  If
 /// the source gives up, what arrived stays and the rest plays the original.
-pub fn load_live(stick: &LinkStick, track: &Arc<Vec<f32>>, deck_sr: u32, job: &crate::separate::Job) -> Result<Option<Arc<StemBank>>> {
+pub fn load_live(stick: &LinkStick, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, job: &crate::separate::Job) -> Result<Option<Arc<StemBank>>> {
     let Some(id) = stick.id else { return Ok(None) };
     let mut media = NfsMedia::connect(stick.ip, stick.export)?;
     live_from(&mut media, id, track, deck_sr, job, LIVE_START)
@@ -697,7 +698,7 @@ impl SpanSource for LiveRole<'_> {
     }
 }
 
-pub(crate) fn live_from(media: &mut NfsMedia, id: u32, track: &Arc<Vec<f32>>, deck_sr: u32, job: &crate::separate::Job, start_wait: std::time::Duration) -> Result<Option<Arc<StemBank>>> {
+pub(crate) fn live_from(media: &mut NfsMedia, id: u32, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, job: &crate::separate::Job, start_wait: std::time::Duration) -> Result<Option<Arc<StemBank>>> {
     use opendeck_types::time::Instant;
     use std::time::Duration;
     let cancelled = || job.cancel.load(Ordering::Relaxed);
@@ -812,7 +813,7 @@ pub(crate) const PAGED_MARGIN: usize = 8192;
 /// track itself after that, so stems are there within a second of a load
 /// instead of after the whole bank.  Once every page has gone by, each
 /// role's whole-PCM hash is checked too; a mismatch drops the bank.
-pub fn build(media: &mut dyn oc::Media, entry: &oc::Entry, track: &Arc<Vec<f32>>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Arc<StemBank>> {
+pub fn build(media: &mut dyn oc::Media, entry: &oc::Entry, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, ch: usize, job: Option<&crate::separate::Job>) -> Result<Arc<StemBank>> {
     ensure!(ch == 2, "stems need a stereo deck (deck has {ch} channels)");
     if entry.layout != oc::index::Layout::Wav {
         return build_paged(media, entry, track, deck_sr, job);
@@ -953,7 +954,7 @@ pub(crate) fn deck_span(role: &mut impl SpanSource, media: &mut dyn oc::Media, f
 
 fn gcd(a: u64, b: u64) -> u64 { if b == 0 { a } else { gcd(b, a % b) } }
 
-fn build_paged(media: &mut dyn oc::Media, entry: &oc::Entry, track: &Arc<Vec<f32>>, deck_sr: u32, job: Option<&crate::separate::Job>) -> Result<Arc<StemBank>> {
+fn build_paged(media: &mut dyn oc::Media, entry: &oc::Entry, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, job: Option<&crate::separate::Job>) -> Result<Arc<StemBank>> {
     let t0 = opendeck_types::time::Instant::now();
     let from = entry.sample_rate;
     // Every table first: a bad bank is refused before anything plays.
@@ -1167,7 +1168,7 @@ mod tests {
     #[test]
     fn mixer_passes_the_original_untouched_at_full() {
         let x: Vec<f32> = (0..200).map(|i| i as f32 / 1000.0).collect();
-        let t = Arc::new(x.clone());
+        let t = Arc::new(crate::pcm::Pcm::new(x.clone()));
         let bank = StemBank::new(&t, [vec![100; 200], vec![200; 200], vec![300; 200]], 0);
         let mut m = Mixer::default();
         let mut out = Vec::new();
@@ -1179,7 +1180,7 @@ mod tests {
     fn mixer_ramps_in_and_out_without_steps() {
         let n = 2000;
         let x = vec![0.5f32; n];
-        let t = Arc::new(x.clone());
+        let t = Arc::new(crate::pcm::Pcm::new(x.clone()));
         let s = |v: i16| vec![v; n];
         let bank = StemBank::new(&t, [s(8192), s(4096), s(4096)], 0); // sums to 0.5
         let mut m = Mixer::default();
@@ -1201,7 +1202,7 @@ mod tests {
     fn a_filling_bank_plays_what_is_written_and_the_original_after() {
         let n = 2 * PAGE;  // whole pages: a page counts once all of it is in
         let x = vec![0.5f32; 3 * n];
-        let t = Arc::new(x.clone());
+        let t = Arc::new(crate::pcm::Pcm::new(x.clone()));
         let bank = StemBank::filling(&t);
         assert_eq!((bank.ready(), bank.percent(), bank.complete()), (0, 0, false));
         let (d, v, h) = (vec![8192i16; n], vec![4096i16; n], vec![4096i16; n]);  // sums to 0.5
@@ -1259,7 +1260,7 @@ mod tests {
     #[test]
     fn the_split_map_marks_only_written_audio() {
         let n = 8 * PAGE;
-        let bank = StemBank::filling(&Arc::new(vec![0.5f32; n]));
+        let bank = StemBank::filling(&Arc::new(crate::pcm::Pcm::new(vec![0.5f32; n])));
         assert_eq!(bank.split_map(), crate::snapshot::SplitMap::EMPTY);
         let block = vec![1000i16; 2 * PAGE];
         bank.write(4 * PAGE, [&block, &block, &block]);         // pages 4 and 5 of 8
@@ -1272,7 +1273,7 @@ mod tests {
     fn a_bank_written_out_of_order_plays_ready_pages_only() {
         let n = 8 * PAGE;
         let x = vec![0.5f32; n];
-        let bank = StemBank::filling(&Arc::new(x.clone()));
+        let bank = StemBank::filling(&Arc::new(crate::pcm::Pcm::new(x.clone())));
         let stems = |k: usize| (vec![8192i16; k], vec![4096i16; k], vec![4096i16; k]);
         let (d, v, h) = stems(2 * PAGE);
         bank.write(4 * PAGE, [&d, &v, &h]);                     // pages 4 and 5
@@ -1316,7 +1317,7 @@ mod tests {
     #[test]
     fn mixer_follows_loop_ranges() {
         let x: Vec<f32> = (0..100).map(|i| i as f32).collect();
-        let t = Arc::new(x.clone());
+        let t = Arc::new(crate::pcm::Pcm::new(x.clone()));
         let bank = StemBank::new(&t, [(0..100).map(|i| i as i16).collect(), vec![0; 100], vec![0; 100]], 0);
         let mut m = Mixer { g: [1.0, 0.0, 0.0], m: 1.0 };
         let mut out = Vec::new();
@@ -1327,11 +1328,16 @@ mod tests {
 
     #[test]
     fn a_bank_only_plays_with_its_own_track() {
-        let a = Arc::new(vec![0f32; 4]);
-        let b = Arc::new(vec![0f32; 4]);
+        let a = Arc::new(crate::pcm::Pcm::new(vec![0f32; 4]));
+        let b = Arc::new(crate::pcm::Pcm::new(vec![0f32; 4]));
         let bank = StemBank::new(&a, Default::default(), 0);
         assert!(bank.is_for(&a));
         assert!(!bank.is_for(&b));
+        // The same track in a longer buffer (a streaming load grew it) is
+        // still its track; it was not while tracks were known by address.
+        let grown = crate::pcm::Pcm::of(a.id(), vec![0f32; 8]);
+        assert!(bank.is_for(&grown));
+        assert!(!bank.is_for(&crate::pcm::Pcm::empty()));
     }
 
     #[test]
@@ -1475,7 +1481,7 @@ mod tests {
         let late = 100usize;
         let mut deck = vec![0f32; late * 2];
         deck.extend(full48.iter().map(|v| *v as f32 / 32768.0));
-        let track = Arc::new(deck);
+        let track = Arc::new(crate::pcm::Pcm::new(deck));
         let bank = load_local(&file, &track, 48_000, 2, None).unwrap().unwrap();
         assert_eq!(bank.offset_frames, -(late as isize));
         assert!(bank.is_for(&track));
@@ -1524,7 +1530,7 @@ mod tests {
         let full48 = oc::decimate::decimate2(&full);
         let mut deck = vec![0f32; 200];
         deck.extend(full48.iter().map(|v| *v as f32 / 32768.0));
-        let track = Arc::new(deck);
+        let track = Arc::new(crate::pcm::Pcm::new(deck));
         let local = load_local(&d.path().join("Contents/Artist/Track.mp3"), &track, 48_000, 2, None).unwrap().unwrap();
 
         let srv = opendeck_nfs::server::NfsServer::start(opendeck_nfs::server::Tree::scan(d.path()).unwrap(), "/C/", 0, 0).unwrap();
@@ -1594,7 +1600,7 @@ mod tests {
         let path = "/Contents/T.mp3";
         write_stick(d.path(), &[SynthTrack { id: 1, onelibrary_id: None, file_path: path.into(), source: b"t".to_vec(), roles }],
                     SynthCodec::Flac96, None).unwrap();
-        let track = Arc::new(oc::decimate::decimate2(&full).iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>());
+        let track = Arc::new(crate::pcm::Pcm::new(oc::decimate::decimate2(&full).iter().map(|v| *v as f32 / 32768.0).collect::<Vec<f32>>()));
         let entry = oc::Index::read(&mut oc::DirMedia::new(d.path())).unwrap().unwrap().by_path(path).unwrap().unwrap().clone();
         let top = build(&mut oc::DirMedia::new(d.path()), &entry, &track, 48_000, 2, None).unwrap();
 
@@ -1638,7 +1644,7 @@ mod tests {
             let full_deck = role_at(&mut media, &entry, Role::FullMix, deck_sr).unwrap();
             let mut deck = vec![0f32; 140];
             deck.extend(full_deck.iter().map(|v| *v as f32 / 32768.0));
-            let track = Arc::new(deck);
+            let track = Arc::new(crate::pcm::Pcm::new(deck));
             // The whole read, as the loader did before paging.
             let offset = align(&track, &full_deck, deck_sr).unwrap();
             let whole: Vec<Vec<i16>> = ROLES.iter().map(|r| shift(&role_at(&mut media, &entry, *r, deck_sr).unwrap(), offset, track.len())).collect();
@@ -1688,7 +1694,7 @@ mod tests {
         let mut pcm = Vec::new();
         loop { match dec.decode(&mut buf).unwrap() { 0 => break, n => pcm.extend_from_slice(&buf[..n * 2]) } }
         let sr = 48_000;
-        let track = Arc::new(crate::audio::resample_interleaved(&pcm, 2, dec.sample_rate(), sr).unwrap());
+        let track = Arc::new(crate::pcm::Pcm::new(crate::audio::resample_interleaved(&pcm, 2, dec.sample_rate(), sr).unwrap()));
         let job = Arc::new(crate::separate::Job::default());
         let (j, t, f) = (Arc::clone(&job), Arc::clone(&track), file.clone());
         let t0 = opendeck_types::time::Instant::now();
@@ -1737,7 +1743,7 @@ mod tests {
             let v = ((n as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin() * 8000.0) as i16;
             [v, v]
         }).collect();
-        let t = Arc::new(vec![0f32; tone.len()]);
+        let t = Arc::new(crate::pcm::Pcm::new(vec![0f32; tone.len()]));
         let bank = StemBank::new(&t, [tone.clone(), vec![0; tone.len()], tone.clone()], 0);
         let w = stem_waves(&bank, sr);
         let mut b = WaveformBuilder::new(sr);

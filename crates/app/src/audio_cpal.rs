@@ -369,7 +369,7 @@ mod no_device_tests {
     fn starts_silent_without_a_device_and_keeps_time() {
         let sr = 44_100;
         let h = AudioHandle::open(Box::new(Waiting::any()), None).unwrap();
-        h.load_samples(Arc::new(vec![0.1f32; sr as usize * 2 * 4]), sr, 2).unwrap();   // 4 s stereo
+        h.load_samples(Arc::new(crate::pcm::Pcm::new(vec![0.1f32; sr as usize * 2 * 4])), sr, 2).unwrap();   // 4 s stereo
         h.set_playing(true);
         std::thread::sleep(Duration::from_millis(300));
         let p1 = h.position.load(Ordering::Relaxed);

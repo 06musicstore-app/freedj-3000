@@ -8,6 +8,7 @@
 //!   Esc / Q  — quit
 
 mod audio;
+mod pcm;
 mod audio_cpal;
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_aes67;
@@ -134,7 +135,7 @@ impl SlipHold {
     fn shadow(&self, now: Instant) -> f64 { self.pos + now.duration_since(self.since).as_secs_f64() * self.per_sec }
 }
 
-fn split_on_device(path: &std::path::Path, track: &Arc<Vec<f32>>, sr: u32, job: &separate::Job) -> Result<Option<Arc<stems::StemBank>>> {
+fn split_on_device(path: &std::path::Path, track: &Arc<crate::pcm::Pcm>, sr: u32, job: &separate::Job) -> Result<Option<Arc<stems::StemBank>>> {
     use separate::model;
     if !model::present() { return Ok(None); }
     // A split this device runs for a linked player gives way to this one.
@@ -1262,7 +1263,7 @@ impl DeckApp {
         // startup track cues at its first audible sound rather than 0:00 — the
         // same rule finish_load applies to tracks loaded from the browser.
         let cue_point = if cue_point == 0 {
-            first_sound(audio.samples.load().as_slice(), audio.channels as usize, settings.auto_cue_level_db)
+            first_sound(&audio.samples.load()[..], audio.channels as usize, settings.auto_cue_level_db)
         } else { cue_point };
         // Dev: OPENDECK_MEMORY_CUES=1.5,4.0 seeds memory points (seconds) on the
         // startup track — exercises MEMORY/CALL/DELETE and the overview markers
@@ -2107,7 +2108,7 @@ impl DeckApp {
                 if self.auto_cue && self.transport.cue_point == 0 && !self.audio.playing.load(Ordering::Relaxed) {
                     let ch = self.audio.channels as usize;
                     let lvl = self.settings.auto_cue_level_db;
-                    let fs = { let s = self.audio.samples.load(); first_sound(s.as_slice(), ch, lvl) };
+                    let fs = { let s = self.audio.samples.load(); first_sound(&s[..], ch, lvl) };
                     if fs > 0 { self.seek_to(fs); self.transport.arrived_at_cue(fs); }
                 }
             }
@@ -3445,11 +3446,11 @@ impl DeckApp {
     /// thread.  Local files only for now; LINK loads come in phase 4.
     /// `OPENDECK_STEMS=0` turns stems off.  A track without prepared stems
     /// is not split here: that waits for its STEMS panel ([`Self::stems_wanted`]).
-    fn start_stems(&mut self, track: &Arc<Vec<f32>>, ch: usize) { self.start_stems_job(track, ch, false); }
+    fn start_stems(&mut self, track: &Arc<crate::pcm::Pcm>, ch: usize) { self.start_stems_job(track, ch, false); }
 
     /// The stems job: prepared stems if the stick has them, else (with
     /// `split`) a split on the device, fetching the model first if needed.
-    fn start_stems_job(&mut self, track: &Arc<Vec<f32>>, ch: usize, split: bool) {
+    fn start_stems_job(&mut self, track: &Arc<crate::pcm::Pcm>, ch: usize, split: bool) {
         self.stop_stems();
         self.stems_split_tried = split;
         if !self.settings.stems || std::env::var("OPENDECK_STEMS").is_ok_and(|v| v == "0") { return; }
@@ -5017,7 +5018,7 @@ impl Prep {
 /// and cues resolved.  Everything here was produced off the UI thread.
 struct Prepared {
     name: String, path: std::path::PathBuf, tags: opendeck_decode::TrackTags,
-    samples: Arc<Vec<f32>>, ch: usize, waveform: WaveformCache,
+    samples: Arc<crate::pcm::Pcm>, ch: usize, waveform: WaveformCache,
     beat_grid: Option<BeatGrid>, cue_pt: u64, memory_cues: Vec<u64>, hot_cues: [Option<u64>; 8], looks: CueLooks,
     /// The stick's phrases, when the track came with rekordbox analysis.
     phrases: Vec<phrases::PhraseSpan>,
@@ -5037,7 +5038,7 @@ type LoadTx = mpsc::Sender<LoadMsg>;
 /// More of a streaming track.  `samples` starts with everything sent
 /// before.  The last one (`done`) is the whole track, with what needed it.
 struct Grow {
-    samples: Arc<Vec<f32>>,
+    samples: Arc<crate::pcm::Pcm>,
     waveform: WaveformCache,
     done: bool,
     /// Detected once the whole track was in (no rekordbox or cached grid).
@@ -5107,6 +5108,8 @@ impl Prep {
         let tags = dec.tags().clone();
         let header_sr = dec.sample_rate();
         let file_ch = dec.channels() as usize;
+        // The track's id, the same in every buffer sent as it grows.
+        let track_id = crate::pcm::new_id();
         // Expected length at the deck rate, from the container (exact for
         // most formats, an estimate for a VBR MP3 without a header).
         let total_hint = dec.total_frames().map(|f| (f as f64 * deck_sr as f64 / header_sr.max(1) as f64).round() as u64 * ch as u64).unwrap_or(0);
@@ -5177,7 +5180,7 @@ impl Prep {
                 let total = if eof { 0 } else { total_hint.max(out.len() as u64 + 1) };
                 let p = Prepared {
                     name: name.clone(), path: path.clone(), tags: tags.clone(),
-                    samples: Arc::new(out.clone()), ch, waveform: if eof { wb.snapshot() } else { partial(&wb) },
+                    samples: Arc::new(crate::pcm::Pcm::of(track_id, out.clone())), ch, waveform: if eof { wb.snapshot() } else { partial(&wb) },
                     beat_grid: beat_grid.clone(), cue_pt, memory_cues: memory_cues.clone(), hot_cues, looks: looks.clone(),
                     phrases: rb_phrases.clone(), rgb: rb_rgb.clone(), grid_src, t0, total,
                 };
@@ -5188,7 +5191,7 @@ impl Prep {
             } else if sent_ready && !eof && out.len() >= next_grow {
                 // Geometric steps: each is a copy of everything so far, so
                 // the copies add up to about a third of the track.
-                let g = Grow { samples: Arc::new(out.clone()), waveform: partial(&wb), done: false, grid: None, link_analysis: None };
+                let g = Grow { samples: Arc::new(crate::pcm::Pcm::of(track_id, out.clone())), waveform: partial(&wb), done: false, grid: None, link_analysis: None };
                 if tx.send(LoadMsg::Grow(g)).is_err() { return Ok(()); }
                 next_grow = out.len() * 4;
             }
@@ -5208,7 +5211,7 @@ impl Prep {
             log::info!("load: beat grid detected in {} ms", stage.elapsed().as_millis());
             g
         } else { None };
-        let samples = Arc::new(out);
+        let samples = Arc::new(crate::pcm::Pcm::of(track_id, out));
         let link_analysis = match local {
             None => None,
             Some(Some(cached)) => Some(Arc::new(Mutex::new(cached))),

@@ -121,7 +121,7 @@ impl SpanSource for Fetched {
 /// `addr`.  The bank goes on `job` as soon as it has stems in it; returns
 /// once it is complete.  `Ok(None)`: the server can't (incompatible, no
 /// sessions, never started).
-pub fn load(addr: SocketAddr, track: &Arc<Vec<f32>>, deck_sr: u32, job: &Job) -> Result<Option<Arc<StemBank>>> {
+pub fn load(addr: SocketAddr, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, job: &Job) -> Result<Option<Arc<StemBank>>> {
     let t0 = Instant::now();
     let h = http(addr, "GET", "/v1/health", b"")?;
     if h.status != 200 { return Ok(None); }
@@ -151,7 +151,7 @@ fn ranges(v: &Value) -> Vec<(usize, usize)> {
     v["ready"].as_array().map(|a| a.iter().filter_map(|r| Some((r[0].as_u64()? as usize, r[1].as_u64()? as usize))).collect()).unwrap_or_default()
 }
 
-fn run_session(addr: SocketAddr, id: &str, mix: &Arc<Vec<f32>>, track: &Arc<Vec<f32>>, deck_sr: u32, job: &Job, t0: Instant) -> Result<Option<Arc<StemBank>>> {
+fn run_session(addr: SocketAddr, id: &str, mix: &Arc<Vec<f32>>, track: &Arc<crate::pcm::Pcm>, deck_sr: u32, job: &Job, t0: Instant) -> Result<Option<Arc<StemBank>>> {
     let frames = mix.len() / 2;
     let cancelled = || job.cancel.load(Ordering::Relaxed);
     let deck_frames = track.len() / 2;
@@ -286,7 +286,7 @@ mod tests {
         let srv = opendeck_stemd::start(opendeck_stemd::Config { port: 0, advertise: false, resample, version: "test".into() },
                                         Arc::new(crate::stemdsrv::ModelSplitter::with(slow, &LOCAL))).unwrap();
         let addr: SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
-        let track: Arc<Vec<f32>> = Arc::new((0..RATE as usize * 60).flat_map(|i| { let v = ((i as f32) * 0.003).sin() * 0.4; [v, v] }).collect());
+        let track: Arc<crate::pcm::Pcm> = Arc::new(crate::pcm::Pcm::new((0..RATE as usize * 60).flat_map(|i| { let v = ((i as f32) * 0.003).sin() * 0.4; [v, v] }).collect()));
         let head = Arc::new(AtomicU64::new(RATE as u64 * 5 * 2));
         let job = Arc::new(Job { playhead: Some(Arc::clone(&head)), ..Default::default() });
         let (j, t) = (Arc::clone(&job), Arc::clone(&track));
@@ -319,7 +319,7 @@ mod tests {
         let srv = opendeck_stemd::start(opendeck_stemd::Config { port: 0, advertise: false, resample, version: "test".into() }, Arc::new(crate::stemdsrv::ModelSplitter::new())).unwrap();
         let addr: SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
         let (s, sr, _, _) = crate::audio::decode_file(std::path::Path::new(&file)).unwrap();
-        let track = Arc::new(crate::audio::resample_interleaved(&s, 2, sr, 48_000).unwrap());
+        let track = Arc::new(crate::pcm::Pcm::new(crate::audio::resample_interleaved(&s, 2, sr, 48_000).unwrap()));
         let head = Arc::new(AtomicU64::new(48_000 * 60 * 2));
         let job = Arc::new(Job { playhead: Some(Arc::clone(&head)), ..Default::default() });
         let (j, t) = (Arc::clone(&job), Arc::clone(&track));
@@ -370,11 +370,11 @@ mod tests {
         for deck_sr in [44_100u32, 48_000] {
             let frames = deck_sr as usize * 40;
             let mut x = 7u32; let mut lp = 0f32;
-            let track: Arc<Vec<f32>> = Arc::new((0..frames).flat_map(|_| {
+            let track: Arc<crate::pcm::Pcm> = Arc::new(crate::pcm::Pcm::new((0..frames).flat_map(|_| {
                 x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 lp = lp * 0.97 + ((x >> 16) as f32 / 32768.0 - 1.0) * 0.06;   // nothing above ~20 kHz (the model runs at 44.1)
                 [lp, lp * 0.9]
-            }).collect());
+            }).collect()));
             let head = Arc::new(AtomicU64::new((deck_sr as u64 * 10) * 2));
             let job = Arc::new(Job { playhead: Some(Arc::clone(&head)), ..Default::default() });
             let (j, t) = (Arc::clone(&job), Arc::clone(&track));

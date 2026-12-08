@@ -199,7 +199,7 @@ mod tests {
             let v = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / sr as f32).sin();
             [v, v]
         }).collect();
-        h.load_samples(Arc::new(tone), sr as u32, 2).unwrap();
+        h.load_samples(Arc::new(crate::pcm::Pcm::new(tone)), sr as u32, 2).unwrap();
         h.set_playing(true);
 
         let mut buf = [0u8; 2048];

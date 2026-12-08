@@ -1,8 +1,22 @@
 # Paged track: a deck that never holds the whole track
 
-Status: **in progress** (2026-12-07). Phase 1 (sample-exact seeks) is built;
-the rest is the plan. Dan: "I want to make it so we don't have to load the
-whole track into ram."
+Status: **in progress** (2026-12-07). Phases 1 (sample-exact seeks) and 2
+(the `Pcm` seam, track ids) are built; the rest is the plan. Dan: "I want to
+make it so we don't have to load the whole track into ram", and "we need
+the option to use a ring buffer and not load the whole track".
+
+## The option
+
+`OPENDECK_TRACK_BUFFER=whole|ring` (and a MENU setting later).
+
+- **whole** (the default, as today): the track decoded whole.
+- **ring**: a window of decoded audio around the playhead, read on through
+  the file as the deck plays, plus a small window (about 1.5 s) at the cue,
+  each hot cue and memory cue and the loop, so those stay instant as on a
+  CDJ. Only a needle search into audio not yet decoded waits for a decode.
+
+The pages below are how the ring is held: the window around the playhead
+is the run of pages from a little behind it to well ahead, moving with it.
 
 ## Why
 
@@ -101,9 +115,14 @@ that fails, plays as today, whole.
 1. Exact seeks (built): `seek` shifts MP3 by its encoder delay; tests per
    format.
 2. A `Pcm` type in place of `Arc<Vec<f32>>`, with only the whole-track
-   backend, and a track id. Every reader moves onto it. No behaviour
-   change; the cue-latency scripts, idle CPU and `make perf` must not move.
-3. The paged backend and the pager, behind `OPENDECK_PAGED=1`, for formats
+   backend, and a track id (built, `crates/app/src/pcm.rs`). It reads as a
+   slice for now. The stems bank and DVS know the track by its id, which a
+   streaming load keeps as it grows the buffer (they compared buffer
+   addresses, which change at every grow).
+3. Ring mode: the readers that run while the deck plays (the processor's
+   block read, scrub, slip, reverse, the stems mix, DVS) read through
+   `Pcm` instead of a slice; the paged backend and the pager, behind
+   `OPENDECK_TRACK_BUFFER=ring`, for formats
    that seek exactly and tracks at the deck's rate. Tests: a deck plays,
    seeks, hot-cues, loops, reverses, slips across page edges and its output
    matches the whole-track deck sample for sample (MP3/FLAC/WAV).

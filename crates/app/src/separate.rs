@@ -812,7 +812,7 @@ mod tests {
         Ok(([bank.stem_levels(0), bank.stem_levels(1), bank.stem_levels(2)], timing))
     }
     pub(super) fn split_bank(track: &[f32], sr: u32, sep: &mut dyn Separator, job: &Job) -> Result<(crate::stems::StemBank, Timing)> {
-        let t = std::sync::Arc::new(track.to_vec());
+        let t = std::sync::Arc::new(crate::pcm::Pcm::new(track.to_vec()));
         let bank = crate::stems::StemBank::filling_split(&t);
         let timing = separate(track, sr, sep, job, &bank)?;
         bank.finish(sr);

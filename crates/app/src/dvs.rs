@@ -132,7 +132,7 @@ impl DvsShared {
 /// What the output callback needs to play the track itself.
 pub(crate) struct DvsRender {
     pub shared: Arc<DvsShared>,
-    pub samples: Arc<ArcSwap<Vec<f32>>>,
+    pub samples: Arc<ArcSwap<crate::pcm::Pcm>>,
     pub position: Arc<AtomicU64>,
     pub in_flight: Arc<AtomicU64>,
     /// The deck reads backwards (reverse play).
@@ -178,7 +178,7 @@ impl DvsRender {
             }
             return false;
         }
-        let id = Arc::as_ptr(&*buf) as usize;
+        let id = buf.id() as usize;
         let mut cur = match self.cur {
             Some(c) if id == self.buf_id => c,
             _ => {
@@ -535,7 +535,7 @@ mod tests {
         use crate::audio_out::{HostOut, HostOutput, HostSlot};
         let slot: HostSlot = Arc::new(std::sync::Mutex::new(None));
         let d = AudioHandle::open(Box::new(HostOut { sample_rate: SR, slot: Arc::clone(&slot) }), None).unwrap();
-        d.load_samples(Arc::new(track()), SR, 2).unwrap();
+        d.load_samples(Arc::new(crate::pcm::Pcm::new(track())), SR, 2).unwrap();
         let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
         let mut sig = Signal::new(Format::SeratoVinyl, SR, START_MS as f64 + 100_000.0);
         let (mut rec, mut input, mut buf) = (Vec::new(), Vec::new(), vec![0f32; SR as usize / 100 * 2]);
@@ -575,7 +575,7 @@ mod tests {
         let slot: HostSlot = Arc::new(std::sync::Mutex::new(None));
         let d = AudioHandle::open(Box::new(HostOut { sample_rate: SR, slot: Arc::clone(&slot) }), None).unwrap();
         // A steady level, so the output shows the gain alone.
-        d.load_samples(Arc::new(vec![0.5f32; SR as usize * 20]), SR, 2).unwrap();
+        d.load_samples(Arc::new(crate::pcm::Pcm::new(vec![0.5f32; SR as usize * 20])), SR, 2).unwrap();
         let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
         d.dvs.set_mode(DvsMode::Rel);
         let mut buf = vec![0f32; SR as usize / 100 * 2];
@@ -590,6 +590,36 @@ mod tests {
         assert!(d.dvs.driving());
         let step = heard.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         assert!(step < 0.005, "the level glides: largest step {step:.4} (0.5 full scale)");
+    }
+
+    /// A streaming load grows the track under a playing record: the record
+    /// reads on through it, never back, and past where the first buffer
+    /// ended.  (The track is known by its id, which a grow keeps.)
+    #[test]
+    fn the_record_plays_on_through_a_track_that_is_still_loading() {
+        use crate::audio_out::{HostOut, HostSlot};
+        let slot: HostSlot = Arc::new(std::sync::Mutex::new(None));
+        let d = AudioHandle::open(Box::new(HostOut { sample_rate: SR, slot: Arc::clone(&slot) }), None).unwrap();
+        // A rising ramp: anything read twice shows as a step down.
+        let frames = SR as usize * 20;
+        let ramp: Vec<f32> = (0..frames).flat_map(|i| { let v = i as f32 / frames as f32; [v, v] }).collect();
+        let id = crate::pcm::new_id();
+        d.load_streaming(Arc::new(crate::pcm::Pcm::of(id, ramp[..SR as usize * 2 * 4].to_vec())), ramp.len() as u64, SR, 2).unwrap();
+        let mut out = slot.lock().unwrap().take().expect("the deck leaves its output for the host");
+        d.dvs.set_mode(DvsMode::Rel);
+        let mut buf = vec![0f32; SR as usize / 100 * 2];
+        let mut heard = Vec::new();
+        for n in 0..200 {
+            if n == 100 { d.extend_samples(Arc::new(crate::pcm::Pcm::of(id, ramp.clone())), true); }
+            d.dvs.store(&opendeck_timecode::VinylState { armed: true, signal: true, speed: 1.0, ..Default::default() });
+            out.fill(&mut buf);
+            heard.extend(buf.chunks(2).map(|f| f[0]));
+        }
+        assert!(d.dvs.driving());
+        let start = heard.iter().position(|v| *v > 0.0).expect("the record plays");
+        let back = heard[start..].windows(2).map(|w| w[0] - w[1]).fold(0f32, f32::max);
+        assert!(back < 1e-5, "never reads back: largest step down {back:e}");
+        assert!(heard.last().unwrap() * 20.0 > 1.5, "and got past the first grow's 4 s... at {} s", heard.last().unwrap() * 20.0);
     }
 
     #[test]

@@ -39,7 +39,7 @@ impl Splitter for ModelSplitter {
             if cancel.load(Ordering::Relaxed) { anyhow::bail!("cancelled"); }
             std::thread::sleep(Duration::from_millis(250));
         }
-        let track = Arc::new(mix.to_vec());
+        let track = Arc::new(crate::pcm::Pcm::new(mix.to_vec()));
         let bank = StemBank::filling_split(&track);
         let job = Job::default();
         let done = AtomicBool::new(false);
@@ -68,7 +68,7 @@ impl Splitter for ModelSplitter {
             if cancel.load(Ordering::Relaxed) { anyhow::bail!("cancelled"); }
             std::thread::sleep(Duration::from_millis(250));
         }
-        let track = Arc::new(mix.to_vec());
+        let track = Arc::new(crate::pcm::Pcm::new(mix.to_vec()));
         let bank = StemBank::filling_split(&track);
         let head = Arc::new(std::sync::atomic::AtomicU64::new(needle.load(Ordering::Relaxed) * 2));
         let job = Job { playhead: Some(Arc::clone(&head)), at_playhead: true, ..Default::default() };

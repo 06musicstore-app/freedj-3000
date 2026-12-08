@@ -494,7 +494,7 @@ pub struct SenderState {
     pub grid:        Arc<ArcSwap<Option<BeatGrid>>>,
     /// The loaded track (empty = none) and its expected length while it
     /// streams in: the Absolute Position packet's track length.
-    pub samples:     Arc<ArcSwap<Vec<f32>>>,
+    pub samples:     Arc<ArcSwap<crate::pcm::Pcm>>,
     pub total_hint:  Arc<AtomicU64>,
     /// The deck's loop, [start, end) in interleaved samples, for the
     /// CDJ-3000 status.
