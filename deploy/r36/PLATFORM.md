@@ -65,7 +65,7 @@ config, no sshd), which is why it dials out.
 | Pad | SDL sees it as `play_joystick` |
 | Storage | internal eMMC `mmcblk0` (3.9 GB: EmuELEC; `/storage` = p5, 1.1 GB) and the card `mmcblk2` (one FAT partition, `EEROMS`, mounted as `/storage/roms`) |
 | Wi-Fi | **none fitted**: the device tree has the SDIO Wi-Fi slot (`sdio-pwrseq`, `wireless-bluetooth`) and the kernel probes it (`mmc1`), but nothing answers: no `wlan`, no `ieee80211` phy, no SDIO device. The scan is empty. USB dongles work once the port is a host: drivers for MediaTek `mt7601u`, `mt76x0u`, `mt76x2u`, `mt7663u`, firmware for Realtek `rtlwifi` / `rtw88`; connman, `wpa_supplicant`, `iw` |
-| USB Ethernet | `r8152` (Realtek), `cdc_ether`, … built in |
+| USB Ethernet | **Realtek RTL8152 / RTL8153 only** (`CONFIG_USB_RTL8152=y`). No ASIX (`ax88179`, `ax8817x`), no generic CDC Ethernet/NCM: an ASIX AX88179B adapter enumerates fine and gets no interface. |
 
 Dan's card reports exactly 50 GiB while its partition was made for a "64 GB"
 card (the partition runs past the end): likely a fake-capacity card. Don't
@@ -100,6 +100,11 @@ What bit us, in the order it did:
 - **USB gadget: RNDIS only** for networking (no NCM / ECM / EEM in this
   kernel); ACM serial, mass storage, FunctionFS and UVC are there too.
   RNDIS works with Linux and macOS hosts as is.
+- **Host mode works and the port supplies 5 V** (`otg_switch: supplied by
+  boost`). A *powered* OTG Y-cable made enumeration fail (`device descriptor
+  read/64, error -71`, the device seen as full-speed); the same adapter
+  plugged in directly came up at high speed. Use a hub with its own supply,
+  not a cable that feeds 5 V into the port.
 - `zed_gadget.service` is not a USB gadget: it is a low-battery watcher
   (powers off below 3.4 V when not charging).
 - ModemManager on the computer probes the ACM serial port for a while after
