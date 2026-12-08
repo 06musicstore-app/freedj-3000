@@ -109,6 +109,7 @@ export OPENDECK_DVS=off
 export OPENDECK_MLOCK=0                      # 1 GB of RAM: don't pin the whole process
 export OPENDECK_IDLE_FPS=10                  # nothing moving: 10 frames a second, not 60 (one A35 core drew 60 flat out)
 export OPENDECK_LAUNCH_STREAM=1              # launch tracks load like BROWSE: playable in seconds
+export OPENDECK_SAMPLE_RATE=${OPENDECK_SAMPLE_RATE:-48000}   # the device at 48 kHz: 48 kHz files load without resampling (settings.env to change)
 export OPENDECK_LINK_SEND=1                  # a deck on DJ Link sends its status and beats, as a CDJ does
 export OPENDECK_AUTOPLAY=0                   # parked at the cue, as a CDJ after LOAD
 for m in /roms/music /storage/roms/music "$GAMEDIR/music"; do

@@ -272,6 +272,19 @@ fn open_device(want: Option<&str>) -> Result<(cpal::Device, cpal::SupportedStrea
     let supported = device
         .default_output_config()
         .context("failed to get default output config")?;
+    // OPENDECK_SAMPLE_RATE: the device at this rate when it offers it, e.g.
+    // 48000 for a library of 48 kHz files, which then play without being
+    // resampled at load (two cores for 15 s on a handheld).
+    if let Some(rate) = std::env::var("OPENDECK_SAMPLE_RATE").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let fits = device.supported_output_configs().ok().and_then(|mut cs| cs.find(|c| {
+            c.channels() == supported.channels() && c.sample_format() == supported.sample_format()
+                && c.min_sample_rate().0 <= rate && rate <= c.max_sample_rate().0
+        }));
+        match fits {
+            Some(c) => return Ok((device, c.with_sample_rate(cpal::SampleRate(rate)))),
+            None => log::warn!("OPENDECK_SAMPLE_RATE={rate}: the device doesn't offer it; at {} Hz", supported.sample_rate().0),
+        }
+    }
     Ok((device, supported))
 }
 

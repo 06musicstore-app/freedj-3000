@@ -3356,6 +3356,7 @@ impl DeckApp {
         self.load_gen.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.spawn.run("track-load", move || {
+            lower_priority("track-load");
             if let Err(e) = load(&tx) { let _ = tx.send(LoadMsg::Failed(e)); }
         })?;
         log::info!("loading {name:?} in the background");
@@ -5506,6 +5507,27 @@ impl DeckApp {
         self.request_redraw();
         true
     }
+}
+
+/// Run this thread below the deck's others: the rest of a track decoding in
+/// the background (and its analysis) must never take the CPU from the audio
+/// or the screen.  Once a track is playable the rest only has to arrive
+/// before the playhead does; on a four-core handheld it took two cores for
+/// 15 s and starved the audio (dropouts while loading).
+/// `OPENDECK_LOAD_NICE` (default 15; 0 = leave it alone).  Linux only.
+fn lower_priority(what: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let nice: i32 = std::env::var("OPENDECK_LOAD_NICE").ok().and_then(|v| v.parse().ok()).unwrap_or(15);
+        if nice != 0 {
+            let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
+            if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) } != 0 {
+                log::debug!("{what}: nice {nice} refused");
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = what;
 }
 
 /// Up to four decks behind one screen (`--deck-b`, `--deck-c`, `--deck-d`):
