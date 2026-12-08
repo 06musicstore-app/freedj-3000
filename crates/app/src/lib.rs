@@ -2557,9 +2557,12 @@ impl DeckApp {
     /// by `pad_stick_tick` while it is off centre.
     #[cfg_attr(not(feature = "renderer-sdl"), allow(dead_code))]   // the SDL backend drives it
     pub(crate) fn pad_axis(&mut self, x: f32) {
+        let was = self.pad_stick;
         self.pad_stick = gamepad::dead_zone(x);
         if self.pad_stick == 0.0 { self.pad_stick_at = None; self.pad_carry = 0.0; }
-        self.request_redraw();
+        // A resting stick jitters inside its dead zone all the time: only a
+        // real move asks for a frame.
+        if self.pad_stick != was { self.request_redraw(); }
     }
 
     /// The stick as the jog wheel, once a frame.  Playing: a bend in

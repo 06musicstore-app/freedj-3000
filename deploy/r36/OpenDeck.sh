@@ -21,6 +21,19 @@ done
 cd "$GAMEDIR" || exit 1
 mkdir -p music
 
+# ── Updates from a USB stick (no card swap) ──────────────────────────────────
+# A stick in the OTG port with an OpenDeck/ folder: OpenDeck/opendeck (a new
+# build) replaces this one, OpenDeck/OpenDeck.sh this launcher (next launch),
+# OpenDeck/music/ is added to the music folder.  The stick is left as it is.
+for m in /var/media/* /media/* /mnt/* /run/media/*/*; do
+  u="$m/OpenDeck"; [ -d "$u" ] || continue
+  [ -f "$u/opendeck" ] && cp "$u/opendeck" ./opendeck.new && mv ./opendeck.new ./opendeck && chmod +x ./opendeck 2>/dev/null
+  [ -f "$u/OpenDeck.sh" ] && for d in "$here" "$GAMEDIR/../../ports_scripts" "$GAMEDIR/.."; do [ -f "$d/OpenDeck.sh" ] && cp "$u/OpenDeck.sh" "$d/OpenDeck.sh"; done
+  [ -d "$u/music" ] && cp -rn "$u/music/." ./music/ 2>/dev/null
+  echo "updated from $u: $(ls "$u" | tr '\n' ' ')" > usb-update.txt
+  sync; break
+done
+
 # ── What this device is (read back from the card when something fails) ──────
 {
   echo "== $(date) =="
@@ -37,8 +50,13 @@ mkdir -p music
   cat /sys/class/graphics/fb0/virtual_size 2>/dev/null
   echo "-- sound"
   cat /proc/asound/cards 2>/dev/null
+  ls -la /dev/snd 2>/dev/null
+  lsmod 2>/dev/null | grep -iE '^snd_(usb|seq|rawmidi)'
   echo "-- input"
   grep -E '^N: ' /proc/bus/input/devices 2>/dev/null
+  echo "-- usb devices"
+  for d in /sys/bus/usb/devices/*; do [ -f "$d/idVendor" ] && echo "$(basename $d) $(cat $d/idVendor):$(cat $d/idProduct) $(cat $d/product 2>/dev/null) driver=$(basename $(readlink $d/*/driver 2>/dev/null | head -1) 2>/dev/null)"; done
+  cat /sys/class/udc/*/state /sys/devices/platform/*usb*/*/mode 2>/dev/null
   echo "-- network"
   ip -br addr 2>/dev/null || ifconfig -a 2>/dev/null
   cat /sys/bus/usb/devices/*/product 2>/dev/null | sort | uniq -c
@@ -51,6 +69,7 @@ mkdir -p music
   ./opendeck --version 2>&1 | head -3
   [ -x lib/ld-linux-aarch64.so.1 ] && lib/ld-linux-aarch64.so.1 --library-path lib ./opendeck --version 2>&1 | head -3
 } > diag.txt 2>&1
+dmesg > dmesg.txt 2>&1
 
 # ── PortMaster's per-device setup, when it is installed ─────────────────────
 XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -78,6 +97,7 @@ export OPENDECK_HIDE_CURSOR=1
 export OPENDECK_STRETCH=wsola                # four Cortex-A35s: the light stretcher
 export OPENDECK_DVS=off
 export OPENDECK_MLOCK=0                      # 1 GB of RAM: don't pin the whole process
+export OPENDECK_IDLE_FPS=10                  # nothing moving: 10 frames a second, not 60 (one A35 core drew 60 flat out)
 export OPENDECK_LAUNCH_STREAM=1              # launch tracks load like BROWSE: playable in seconds
 export OPENDECK_AUTOPLAY=0                   # parked at the cue, as a CDJ after LOAD
 for m in /roms/music /storage/roms/music "$GAMEDIR/music"; do

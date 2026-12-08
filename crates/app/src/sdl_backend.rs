@@ -432,7 +432,15 @@ struct SdlPeer {
     wave_tex: Option<(Texture, u32, u32)>,
     over_tex: Option<(Texture, u32, u32)>,
     pix:      Vec<u32>,
+    /// What each texture shows (the params it was drawn with) and when:
+    /// unchanged = no re-raster, and a moving one at most `PEER_HZ`.
+    drawn:    [Option<(WaveformParams, Instant)>; 2],
 }
+
+/// The other deck's waveform is redrawn at most this often while it moves:
+/// it is the small one, and on a handheld every CPU raster is a frame's worth
+/// of one core.
+const PEER_HZ: f32 = 30.0;
 
 pub struct SdlRenderer {
     canvas:   Canvas<Window>,
@@ -491,17 +499,27 @@ impl SdlRenderer {
         let Some(px) = PxRect::from_f32(rect) else { return Ok(()) };
         let Some(peer) = self.peer.as_mut() else { return Ok(()) };
         let slot = match kind { Kind::Wave => &mut peer.wave_tex, Kind::Overview => &mut peer.over_tex };
+        let k = match kind { Kind::Wave => 0, Kind::Overview => 1 };
         if !matches!(slot, Some((_, w, h)) if *w == px.w && *h == px.h) {
             if let Some((old, _, _)) = slot.take() { unsafe { old.destroy(); } }
             let tex = self.tc.create_texture_streaming(PixelFormatEnum::ABGR8888, px.w, px.h)
                 .map_err(|e| anyhow!("peer waveform texture {}x{}: {e}", px.w, px.h))?;
             *slot = Some((tex, px.w, px.h));
+            peer.drawn[k] = None;   // a new texture has nothing in it yet
         }
-        let t = Instant::now();
-        waveform_cpu::draw(&self.lut, p, &peer.cols, kind, px, &mut peer.pix);
-        crate::perf_accum("peer_wave_cpu", t.elapsed());
+        let now = Instant::now();
+        let fresh = match &peer.drawn[k] {
+            Some((q, at)) => bytemuck::bytes_of(q) == bytemuck::bytes_of(p)
+                || now.duration_since(*at).as_secs_f32() < 1.0 / PEER_HZ,
+            None => false,
+        };
         let (tex, _, _) = slot.as_mut().expect("just made");
-        tex.update(None, bytemuck::cast_slice(&peer.pix), px.w as usize * 4).map_err(|e| anyhow!("peer waveform upload: {e}"))?;
+        if !fresh {
+            waveform_cpu::draw(&self.lut, p, &peer.cols, kind, px, &mut peer.pix);
+            crate::perf_accum("peer_wave_cpu", now.elapsed());
+            tex.update(None, bytemuck::cast_slice(&peer.pix), px.w as usize * 4).map_err(|e| anyhow!("peer waveform upload: {e}"))?;
+            peer.drawn[k] = Some((*p, now));
+        }
         self.canvas.copy(tex, None, Rect::new(px.x, px.y, px.w, px.h)).map_err(|e| anyhow!("peer waveform blit: {e}"))?;
         Ok(())
     }
@@ -795,7 +813,7 @@ impl Renderer for SdlRenderer {
             let prev = crate::waveform_cpu::preview_for(rb.as_deref(), &cols, w.hop_size, w.sample_rate);
             cols.extend(rgb);
             cols.extend(prev);
-            SdlPeer { cols, num_cols: n, amp_gain, rb: rb.is_some_and(|r| !r.detail.is_empty()), wave_tex: None, over_tex: None, pix: Vec::new() }
+            SdlPeer { cols, num_cols: n, amp_gain, rb: rb.is_some_and(|r| !r.detail.is_empty()), wave_tex: None, over_tex: None, pix: Vec::new(), drawn: [None, None] }
         });
     }
 
