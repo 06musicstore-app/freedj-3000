@@ -6,9 +6,9 @@ so nobody has to do it again.
 
 ## Getting a shell (the short version)
 
-1. The card has `ports_scripts/UsbLink.sh` (or `ports/UsbLink.sh`). Copy it
-   there with the card in a reader if it isn't (`deploy/r36/package.sh`
-   makes it; it is in the release zip).
+1. Copy `ports/opendeck/dev/UsbLink.sh` (in the release zip, not a menu
+   entry by default: it gives anyone with a cable a root shell) to
+   `ports_scripts/` (EmuELEC) or `ports/` (ArkOS), and restart the menu.
 2. Cable from the handheld's **OTG** port to the computer (a USB-C *data*
    cable). Open **USB Link** from the menu; it returns to the menu at once
    and stays up until power-off.

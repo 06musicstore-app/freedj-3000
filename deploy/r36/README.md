@@ -15,10 +15,18 @@ deploy/pi/cross/build.sh r36     # aarch64, glibc 2.31, SDL renderer → target/
 deploy/r36/package.sh            # → target/r36/opendeck-r36.zip
 ```
 
-Unzip into the SD card's `ports/` folder (`ports/OpenDeck.sh` and
-`ports/opendeck/`), put music in `ports/opendeck/music/` (or `/roms/music`),
-and start **OpenDeck** from the Ports menu. `ports/opendeck/log.txt` has the
-run's log.
+The zip is laid out like the SD card's roms folder (the `ROMS`, `EASYROMS`
+or `EEROMS` partition, or `/roms`): unzip it there and it adds
+`ports/OpenDeck.sh` and `ports/opendeck/` (ArkOS, dArkOS, ROCKNIX: the
+Ports menu) and `ports_scripts/OpenDeck.sh` (EmuELEC, whose Ports menu
+lists that folder). Put music in `ports/opendeck/music/` (or `/roms/music`)
+and start **OpenDeck** from the Ports menu (on EmuELEC, restart
+EmulationStation or the device once so it shows). `ports/opendeck/log.txt`
+has the run's log.
+
+`ports/opendeck/dev/` has the development tools, which are not menu
+entries: USB Link (a root shell over the USB cable, for anyone with one)
+and the network shell service. `PLATFORM.md` says how to use them.
 
 The binary needs glibc ≥ 2.31 (Debian 11 era; `build.sh` prints the exact
 floor) and the device's own SDL ≥ 2.0.18 with KMSDRM, which current

@@ -4,7 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.43] — 2026-12-08
+
 ### Added
+- **R36 handhelds in the release** (`OpenDeck-<version>-r36.zip`), laid out
+  like the card's roms folder: one unzip installs it on ArkOS, dArkOS,
+  ROCKNIX and EmuELEC (`ports_scripts/`). The development root shell (USB
+  Link) is in `ports/opendeck/dev/`, not on the menu.
 - **Deck flip: local or incoming, at a glance.** On a handheld's panel a
   multi-layer deck now shows a player coming in over Link (plug the network
   cable in and the XDJ takes the panel) instead of the layer behind, and

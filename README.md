@@ -216,8 +216,10 @@ on, no audio dropouts in any run):
 | Under the desktop (labwc) | 18 fps | 11 fps |
 
 **R36 handhelds** (RK3326, experimental). The R36S / R36 Ultra family gets a
-build for their older system images and a PortMaster port, with the pad as
-the deck's controls: `deploy/r36/README.md`. Not yet run on a device.
+build for their older system images and a port zip on every release (ArkOS,
+dArkOS, ROCKNIX, EmuELEC), with the pad as the deck's controls:
+`deploy/r36/README.md`. Run on an R36 under EmuELEC 4.7 at ~58 fps, on DJ
+Link beside an XDJ-1000MK2 through a USB Ethernet adapter.
 
 On a Zero W, run it without the desktop and with `OPENDECK_SKIN=xdj`.
 Bring-up, build and the gaps to expect are in

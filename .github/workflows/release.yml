@@ -151,7 +151,7 @@ jobs:
           if has 'OpenDeck-*-r36.zip'; then cat >> $N <<'MD'
 
           ### R36 handhelds (experimental)
-          `…-r36.zip` for the RK3326 handhelds (R36S, R36 Ultra and kin) on ArkOS, dArkOS, ROCKNIX or a stock image: unzip into the SD card's `ports/` folder, put music in `ports/opendeck/music/`, start **OpenDeck** from the Ports menu. The pad is the deck's controls; the button table is in `opendeck/README.md`. PortMaster is used when installed, not needed.
+          `…-r36.zip` for the RK3326 handhelds (R36S, R36 Ultra and kin) on ArkOS, dArkOS, ROCKNIX, EmuELEC or a stock image: unzip it into the SD card's roms folder (it adds `ports/` and, for EmuELEC, `ports_scripts/`), put music in `ports/opendeck/music/`, start **OpenDeck** from the Ports menu. A USB Ethernet adapter on the OTG port puts it on DJ Link. The pad is the deck's controls; the button table is in `opendeck/README.md`. PortMaster is used when installed, not needed.
           MD
           fi
           # One section for every plugin build there is: the deck is the same
