@@ -47,16 +47,35 @@ def call(cmd: str, limit: float = 60.0) -> str:
 
 
 def put(local: str, remote: str) -> str:
-    """Copy a file over, in base64 chunks (no scp, and no base64 tool: openssl
-    decodes), then check its size and MD5 against the local file."""
-    import hashlib
+    """Copy a file over, then check its size and MD5 against the local file.
+    The handheld pulls it in one stream from a one-shot server here (port
+    4445; bash's /dev/tcp reads fine, it is only reading *commands* from a
+    socket that crashes it).  Small files could go as base64 (no base64 tool
+    there: openssl decodes); one stream is minutes faster for a 19 MB build."""
+    import hashlib, threading
     data = open(local, "rb").read()
     tmp = remote + ".part"
-    call(f": > '{tmp}'")
-    step = 32 * 1024
-    for i in range(0, len(data), step):
-        chunk = base64.b64encode(data[i:i + step]).decode()
-        call(f"echo '{chunk}' | openssl base64 -d -A >> '{tmp}'")
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((HOST, PORT + 1))
+    srv.listen(1)
+    srv.settimeout(60)
+
+    def serve():
+        try:
+            c, _ = srv.accept()
+            c.sendall(data)
+            c.close()
+        except OSError:
+            pass
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    call(f"$(command -v bash) --norc --noprofile -c 'cat </dev/tcp/{HOST}/{PORT + 1} >\"{tmp}\"'", limit=300)
+    t.join(5)
     want = hashlib.md5(data).hexdigest()
     got = call(f"md5sum '{tmp}' | cut -d' ' -f1").strip()
     if got != want:

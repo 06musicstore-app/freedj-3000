@@ -7,11 +7,20 @@ use std::net::{IpAddr, UdpSocket};
 pub fn interfaces() -> Vec<Iface> {
     if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter_map(|i| {
         let loopback = i.is_loopback();
+        // A link that is down keeps its address (a handheld's USB-cable
+        // network after the cable is out) but reaches no one: Link picked it
+        // over the Ethernet that was up.  Linux tells; elsewhere, kept.
+        if !loopback && link_down(&i.name) { return None; }
         match i.addr {
             if_addrs::IfAddr::V4(v4) => Some(Iface { name: i.name, ip: v4.ip, netmask: v4.netmask, broadcast: v4.broadcast, loopback }),
             _ => None,
         }
     }).collect()
+}
+
+/// The OS says the interface's link is down (Linux `operstate`).
+fn link_down(name: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{name}/operstate")).is_ok_and(|s| s.trim() == "down")
 }
 
 pub fn local_ips() -> Vec<IpAddr> {

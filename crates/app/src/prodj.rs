@@ -1471,8 +1471,19 @@ pub const AUTO_ORDER: [u8; 6] = [4, 5, 6, 3, 2, 1];
 /// The next number AUTO should try: the first in [`AUTO_ORDER`] that no
 /// device is using and that has not been defended against us.  `None` when
 /// all are taken.
-pub fn pick_number(used: &[u8], tried: &[u8]) -> Option<u8> {
-    AUTO_ORDER.into_iter().find(|n| !used.contains(n) && !tried.contains(n))
+pub fn pick_number(used: &[u8], tried: &[u8], six: bool) -> Option<u8> {
+    AUTO_ORDER.into_iter().find(|n| (six || *n <= 4) && !used.contains(n) && !tried.contains(n))
+}
+
+/// Can a network with these players use numbers 5 and 6?  Only when every
+/// player can: CDJ-3000s, and OpenDecks (ours, which take any number).  One
+/// XDJ-1000MK2, CDJ-2000NXS2 or the like keeps the whole network to 1-4, and
+/// a 5 or 6 there is a player it won't sync with or hand master to.
+pub fn six_player_ok(names: &HashMap<u8, String>) -> bool {
+    names.iter().filter(|(n, _)| **n <= 6).all(|(_, name)| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("cdj-3000") || name.contains("freedj") || name.contains("opendeck")
+    })
 }
 
 /// Run the device-number claim: hello ×3 (first time only), then stages
@@ -1495,7 +1506,8 @@ fn claim_number(link: &LinkState, sock: &UdpSocket, ip: Ipv4Addr, bcast: Ipv4Add
     'numbers: loop {
         let n = if link.auto {
             let used: Vec<u8> = link.peers.lock().map(|p| p.keys().copied().collect()).unwrap_or_default();
-            match pick_number(&used, &tried) {
+            let six = link.peer_names.lock().map(|n| six_player_ok(&n)).unwrap_or(true);
+            match pick_number(&used, &tried, six) {
                 Some(n) => n,
                 None => {
                     log::warn!("ProDJ Link: no free player number (in use: {used:?}); using {}", link.preferred);
@@ -1932,7 +1944,7 @@ impl ProDjSender {
 
 #[cfg(test)]
 mod claim_tests {
-    use super::{pick_number, ClaimAction, ClaimGuard, LinkState};
+    use super::{pick_number, six_player_ok, ClaimAction, ClaimGuard, LinkState};
     use opendeck_link::ProDjLink;
     use std::net::Ipv4Addr;
     use std::sync::atomic::Ordering;
@@ -2034,28 +2046,45 @@ mod claim_tests {
         assert!(!link.reclaim.load(Ordering::Relaxed));
     }
 
+    /// Dan's rig, 2026-12-07: an XDJ-1000MK2 as player 2, the R36's deck A
+    /// on 4.  Its deck B took 5 (AUTO's 4, 5, 6 order), which the XDJ won't
+    /// sync with; with a player that can't do six, AUTO stays in 1-4.
+    #[test]
+    fn auto_keeps_to_one_to_four_beside_an_older_player() {
+        let names = |v: &[(u8, &str)]| v.iter().map(|(n, s)| (*n, s.to_string())).collect::<std::collections::HashMap<_, _>>();
+        let xdj = names(&[(2, "XDJ-1000MK2"), (4, "freedj-3000")]);
+        assert!(!six_player_ok(&xdj));
+        assert_eq!(pick_number(&[2, 4], &[], six_player_ok(&xdj)), Some(3));
+        assert_eq!(pick_number(&[2, 3, 4], &[], false), Some(1));
+        assert_eq!(pick_number(&[1, 2, 3, 4], &[], false), None, "no 5 or 6 beside an XDJ");
+        let all3000 = names(&[(1, "CDJ-3000"), (2, "CDJ-3000"), (4, "freedj-3000")]);
+        assert!(six_player_ok(&all3000));
+        assert_eq!(pick_number(&[1, 2, 4], &[], six_player_ok(&all3000)), Some(5));
+        assert!(six_player_ok(&names(&[])), "alone: any number");
+    }
+
     #[test]
     fn auto_starts_at_four_goes_up_then_down() {
-        assert_eq!(pick_number(&[], &[]), Some(4));
-        assert_eq!(pick_number(&[1, 2], &[]), Some(4));
-        assert_eq!(pick_number(&[4], &[]), Some(5));
-        assert_eq!(pick_number(&[4, 5], &[]), Some(6));
-        assert_eq!(pick_number(&[4, 5, 6], &[]), Some(3));
-        assert_eq!(pick_number(&[3, 4, 5, 6], &[]), Some(2));
-        assert_eq!(pick_number(&[2, 3, 4, 5, 6], &[]), Some(1));
-        assert_eq!(pick_number(&[1, 2, 3, 4, 5, 6], &[]), None);
+        assert_eq!(pick_number(&[], &[], true), Some(4));
+        assert_eq!(pick_number(&[1, 2], &[], true), Some(4));
+        assert_eq!(pick_number(&[4], &[], true), Some(5));
+        assert_eq!(pick_number(&[4, 5], &[], true), Some(6));
+        assert_eq!(pick_number(&[4, 5, 6], &[], true), Some(3));
+        assert_eq!(pick_number(&[3, 4, 5, 6], &[], true), Some(2));
+        assert_eq!(pick_number(&[2, 3, 4, 5, 6], &[], true), Some(1));
+        assert_eq!(pick_number(&[1, 2, 3, 4, 5, 6], &[], true), None);
         // Every number in the order, each tried once.
         let mut tried = Vec::new();
-        while let Some(n) = pick_number(&[], &tried) { tried.push(n); }
+        while let Some(n) = pick_number(&[], &tried, true) { tried.push(n); }
         assert_eq!(tried, [4, 5, 6, 3, 2, 1]);
     }
 
     #[test]
     fn auto_skips_defended_numbers_and_ignores_non_players() {
-        assert_eq!(pick_number(&[], &[4]), Some(5), "skips a number already defended");
-        assert_eq!(pick_number(&[5], &[4, 6]), Some(3));
+        assert_eq!(pick_number(&[], &[4], true), Some(5), "skips a number already defended");
+        assert_eq!(pick_number(&[5], &[4, 6], true), Some(3));
         // A mixer (33) or rekordbox (17+) does not use a player number.
-        assert_eq!(pick_number(&[33, 17], &[]), Some(4));
+        assert_eq!(pick_number(&[33, 17], &[], true), Some(4));
     }
 }
 
