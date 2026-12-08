@@ -1069,6 +1069,10 @@ struct DeckApp {
     /// A Link player's waveform as our columns (`remotewave::peer_wave`),
     /// kept while the fetched detail is the same (by its Arc's address).
     link_peer_cols: Option<(usize, opendeck_analysis::WaveformCache, Option<Arc<waveform_cpu::RbWave>>)>,
+    /// The incoming player's beat clock for the handheld panel, keyed by
+    /// (player, its waveform data): an older player's playhead from its beat
+    /// packets, as FOLLOW does (see follow.rs), smoothed for drawing.
+    link_peer_clock: Option<((u8, usize), follow::Grid, follow::FollowClock, follow::Smooth)>,
     /// Last frame laid out a handheld's panel: the layer behind goes there,
     /// not in the WAVEFORM strip as well.
     handheld_panel: bool,
@@ -1478,6 +1482,7 @@ impl DeckApp {
             peer_deck:      None,
             peer_key:       None,
             link_peer_cols: None,
+            link_peer_clock: None,
             handheld_panel: false,
             flip_requested: None,
         }
@@ -5437,10 +5442,12 @@ impl DeckApp {
         let statuses = link.peer_status.lock().ok()?.clone();
         let me = link.player();
         let peers = link.peers.lock().ok()?.clone();
-        let heard: std::collections::HashMap<u8, Instant> = link.peer_heard.lock().ok()?.iter().filter_map(|(p, h)| h.status_at.map(|t| (*p, t))).collect();
+        let heard_all = link.peer_heard.lock().ok()?.clone();
+        let heard: std::collections::HashMap<u8, Instant> = heard_all.iter().filter_map(|(p, h)| h.status_at.map(|t| (*p, t))).collect();
         let own: Vec<std::net::Ipv4Addr> = opendeck_net::interfaces().into_iter().map(|i| i.ip).collect();
         let master = link.master_player.load(Ordering::Relaxed) as u8;
-        let p = incoming_player(&statuses, &peers, &heard, &own, me, master, Instant::now())?;
+        let now = Instant::now();
+        let p = incoming_player(&statuses, &peers, &heard, &own, me, master, now)?;
         let st = statuses.get(&p).copied()?;
         let ip = peers.get(&p).copied()?;
         let db = self.browser.db_handle();
@@ -5454,23 +5461,37 @@ impl DeckApp {
             if let (Some(r), Some((_, w, rb))) = (self.renderer.as_mut(), self.link_peer_cols.as_ref()) { r.set_peer(Some((w, rb.clone()))); }
             self.peer_key = Some(PeerKey::Link(addr));
         }
-        // Where it is: a CDJ-3000's position packets; older players (an
-        // XDJ-1000MK2) only say which beat they are on, so from that beat's
-        // time in the track's grid, run on at its pitch since the status.
-        let (raw, pitch) = match link.positions.lock().ok().and_then(|m| m.get(&p).copied()) {
+        // Where it is: a CDJ-3000's position packets (~33 a second); older
+        // players (an XDJ-1000MK2) only say which beat they are on (status,
+        // every 200 ms, not in step with the beats) and when each beat lands
+        // (a beat packet).  Their playhead comes from the beat clock FOLLOW
+        // uses: on the grid at every beat packet, run on at the pitch between.
+        // (Taking the status's beat and the status's arrival as that beat's
+        // start put it up to a beat late and jerked it back at every status.)
+        let pitch = st.pitch as f64;
+        let ms = match link.positions.lock().ok().and_then(|m| m.get(&p).copied()).filter(|(_, at)| at.elapsed() < Duration::from_secs(1)) {
             Some((pos, at)) => {
                 let run = if st.playing { at.elapsed().as_secs_f64() * pos.pitch as f64 } else { 0.0 };
-                (pos.playhead_ms as f64 / 1000.0 + run, pos.pitch as f64)
+                (pos.playhead_ms as f64 / 1000.0 + run) * 1000.0
             }
             None => {
-                let beat = st.beat.filter(|b| *b > 0)? as usize;
-                let at = heard.get(&p).copied()?;
-                let t = data.beats.get(beat - 1)?.time_ms as f64 / 1000.0;
-                let run = if st.playing { at.elapsed().as_secs_f64() * st.pitch as f64 } else { 0.0 };
-                (t + run, st.pitch as f64)
+                let key = (p, addr);
+                if self.link_peer_clock.as_ref().map(|c| c.0) != Some(key) {
+                    let grid = follow::Grid::from_ms(data.beats.iter().map(|b| b.time_ms as f64).collect(),
+                                                     data.beats.last().map_or(120.0, |b| b.bpm as f64));
+                    self.link_peer_clock = Some((key, grid, Default::default(), Default::default()));
+                }
+                let h = heard_all.get(&p).copied().unwrap_or_default();
+                let (_, grid, clock, _) = self.link_peer_clock.as_mut()?;
+                let heard = follow::Heard { beat: st.beat, playing: st.playing, pitch, status_at: h.status_at?,
+                                            status_bib: st.beat_in_bar, beat_at: h.beat_at, beat_bib: h.beat_bib };
+                clock.update(&heard, grid, now)?
             }
         };
-        let playhead_s = self.remote.smooth_playhead(p, raw, pitch, st.playing);
+        let playhead_s = match self.link_peer_clock.as_mut().filter(|c| c.0 == (p, addr)) {
+            Some((_, _, _, smooth)) => smooth.next(ms, pitch, st.playing, now) / 1000.0,
+            None => self.remote.smooth_playhead(p, ms / 1000.0, pitch, st.playing),
+        }.max(0.0);
         let title = self.remote.infos.get(ip, me, st.track, db, remotewave::fetch_info).and_then(|d| d.meta.title.clone()).unwrap_or_default();
         let bpm = st.bpm.filter(|b| *b > 0.0);
         Some(snapshot::PeerDeck {

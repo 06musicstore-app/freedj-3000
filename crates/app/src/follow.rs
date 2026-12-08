@@ -30,6 +30,13 @@ impl Grid {
         }
     }
 
+    /// From a list of beat times in track ms (a Link player's grid, as its
+    /// database serves it), `bpm` for past its last beat.
+    pub fn from_ms(beats_ms: Vec<f64>, bpm: f64) -> Grid {
+        let anchor_ms = beats_ms.first().copied().unwrap_or(0.0);
+        Grid { beats_ms, period_ms: if bpm > 0.0 { 60_000.0 / bpm } else { 500.0 }, anchor_ms }
+    }
+
     /// A constant-tempo grid: beat 1 at `first_ms`.
     #[cfg(test)]
     pub fn constant(first_ms: f64, bpm: f64) -> Grid { Grid { beats_ms: Vec::new(), period_ms: 60_000.0 / bpm, anchor_ms: first_ms } }
@@ -272,6 +279,48 @@ impl Smooth {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The handheld's incoming panel draws an XDJ's waveform from its beats:
+    /// its grid as the database serves it (beat times in ms), a beat packet
+    /// on every beat and a status every 200 ms out of step with them.  Drawn
+    /// at 60 fps, the playhead only moves forward and stays on the music.
+    #[test]
+    fn an_incoming_xdj_scrolls_smoothly_from_its_beats() {
+        let beats: Vec<f64> = (0..400).map(|i| 230.0 + i as f64 * 468.75).collect();   // 128 BPM
+        let grid = Grid::from_ms(beats.clone(), 128.0);
+        let (mut clock, mut smooth) = (FollowClock::default(), Smooth::default());
+        let t0 = Instant::now();
+        let start_ms = beats[40] + 100.0;                       // playing, inside beat 41
+        let truth = |wall: f64| start_ms + wall;
+        let beat_of = |ms: f64| beats.partition_point(|&t| t <= ms) as u32;
+        let mut h = Heard { beat: None, playing: true, pitch: 1.0, status_at: t0, status_bib: None, beat_at: None, beat_bib: None };
+        let (mut last_drawn, mut worst) = (f64::MIN, 0.0f64);
+        for f in 0..(10 * 60) {
+            let wall = f as f64 * 1000.0 / 60.0;
+            let now = t0 + Duration::from_secs_f64(wall / 1000.0);
+            // Beat packets on each beat line passed since the last frame.
+            let prev = truth(wall - 1000.0 / 60.0);
+            if f > 0 && beat_of(truth(wall)) != beat_of(prev) {
+                let n = beat_of(truth(wall));
+                let line = beats[n as usize - 1] - start_ms;
+                h.beat_at = Some(t0 + Duration::from_secs_f64(line / 1000.0));
+                h.beat_bib = Some(((n - 1) % 4 + 1) as u8);
+            }
+            // A status every 200 ms, 70 ms out of step with the beats.
+            if f == 0 || ((wall - 70.0) / 200.0).floor() != ((wall - 70.0 - 1000.0 / 60.0) / 200.0).floor() {
+                let n = beat_of(truth(wall));
+                h.beat = Some(n);
+                h.status_bib = Some(((n - 1) % 4 + 1) as u8);
+                h.status_at = now;
+            }
+            let Some(ms) = clock.update(&h, &grid, now) else { continue };
+            let drawn = smooth.next(ms, 1.0, true, now);
+            assert!(drawn >= last_drawn - 1e-6, "went back at {wall:.0} ms: {drawn:.1} after {last_drawn:.1}");
+            last_drawn = drawn;
+            if wall > 1500.0 { worst = worst.max((drawn - truth(wall)).abs()); }
+        }
+        assert!(worst < 25.0, "off the music by up to {worst:.1} ms");
+    }
 
     /// An XDJ playing a 120 BPM track (a beat every 500 ms, beat 1 at
     /// 100 ms) from beat `from`, at pitch 1, heard by a FollowClock: beat

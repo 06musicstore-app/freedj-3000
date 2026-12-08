@@ -11,8 +11,11 @@ All notable changes to this project will be documented in this file.
   goes back to the layer 4 s after it falls silent. The header says which:
   a cyan band, tinted header and INCOMING · LINK tag, or a grey LOCAL tag.
   The deck's own other layers (on Link from the same address) never count
-  as incoming. An older player (XDJ-1000MK2) is placed from the beat number
-  in its status when it sends no position packets.
+  as incoming. An older player (XDJ-1000MK2), which sends no position
+  packets, is placed by the same beat clock FOLLOW uses: on its grid at each
+  beat packet, run on at its pitch between, so its waveform scrolls steadily
+  (taking the status's beat as just begun had it lag up to a beat and jerk
+  back every 200 ms).
 - **Right stick zooms** on a handheld: up in, down out, stepping on while held.
 - **A root shell on the R36 over its USB cable** (USB Link): the OTG port
   becomes a USB network adapter and a root shell dials the computer;
