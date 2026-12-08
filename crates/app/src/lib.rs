@@ -5492,6 +5492,11 @@ impl DeckApp {
             Some((_, _, _, smooth)) => smooth.next(ms, pitch, st.playing, now) / 1000.0,
             None => self.remote.smooth_playhead(p, ms / 1000.0, pitch, st.playing),
         }.max(0.0);
+        // RUST_LOG=incoming=debug: the clock and what is drawn, each frame.
+        log::debug!(target: "incoming", "player {p} clock {ms:.1} drawn {:.1} beat {:?} pitch {pitch:.4} playing {} beat_age {:?} status_age {:?}",
+                    playhead_s * 1000.0, st.beat, st.playing,
+                    heard_all.get(&p).and_then(|h| h.beat_at).map(|t| now.saturating_duration_since(t).as_millis()),
+                    heard_all.get(&p).and_then(|h| h.status_at).map(|t| now.saturating_duration_since(t).as_millis()));
         let title = self.remote.infos.get(ip, me, st.track, db, remotewave::fetch_info).and_then(|d| d.meta.title.clone()).unwrap_or_default();
         let bpm = st.bpm.filter(|b| *b > 0.0);
         Some(snapshot::PeerDeck {
