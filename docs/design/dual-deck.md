@@ -15,6 +15,19 @@ the on-screen jog and the keyboard drive it. The other plays on behind and is
 drawn in the CDJ-3000 skin's WAVEFORM view, the stacked strip above the main
 waveform, labelled with its letter, title and tempo. **TAB** flips.
 
+**Up to four layers** (2026-12-07, Dan: "let's play with 4 decks in the
+flip"): `--deck-c` and `--deck-d` add layers C and D. TAB goes on to the
+next layer, Shift+TAB back, F1-F4 straight to one; on a pad the stick
+click (L3) goes on and SELECT + L3 back. The layer shown behind is the one
+you flipped from, not a fixed one: flipping back and forth between two shows
+each the other, which is the outgoing and incoming pair of Overdeck's deck
+flip. Each layer claims its own Link player number (a two-to-four-player
+rig on its own: with every layer taken, a real player on a mixed network
+has 4 - layers numbers left). Each holds its whole track in RAM, about 127
+MB for six minutes; the ring mode of
+[`paged-track.md`](paged-track.md) is what makes four fit a 1 GB
+handheld.
+
 It is a deck, not a mixer: the layers go out as two decks do, each to its own
 sound card (`--audio-device-b`) or both to one, where the sound server sums
 them. There is no crossfader and no level control between them.

@@ -35,8 +35,10 @@ PortMaster images have.
 - DJ Link over Wi-Fi, where the image brings Wi-Fi up.
 
 Two decks: add `--deck-b <track>` to the `./opendeck` line in
-`OpenDeck.sh`. The left-stick click flips which deck has the screen; the
-other plays on in the strip above the main waveform.
+`OpenDeck.sh` (up to four: `--deck-c`, `--deck-d`). The left-stick click
+flips to the next deck, SELECT + left-stick click to the one before; the
+deck you flipped from plays on in the strip above the main waveform and in
+the panel. Four whole tracks need about 0.5 GB on a 1 GB unit.
 
 ## Buttons
 
@@ -50,7 +52,7 @@ other plays on in the strip above the main waveform.
 | D-pad ◀ / ▶ | jog nudge | back / enter |
 | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: change the value) | |
 | L2 / R2 | memory cue CALL ◀ / ▶ | |
-| L3 (click the left stick) | dual deck: flip layers | |
+| L3 (click the left stick) | multi deck: next layer (SELECT held: the one before) | |
 | R3 | zoom in (SELECT held: out) | |
 | SELECT | SHIFT while held | |
 | START | MENU | |

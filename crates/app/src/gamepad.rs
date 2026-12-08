@@ -16,7 +16,7 @@
 //! | D-pad ◀ / ▶ | jog nudge | back / enter |
 //! | L1 / R1 | BEAT JUMP ◀ / ▶ (SELECT held: the value) | |
 //! | L2 / R2 | memory CALL ◀ / ▶ | |
-//! | L3 (click the jog stick) | dual deck: flip layers | |
+//! | L3 (click the jog stick) | multi deck: next layer (SELECT held: the one before) | |
 //! | R3 | zoom in (SELECT held: out) | |
 //! | SELECT | held = SHIFT | |
 //! | START | MENU; SELECT + START quits | |
@@ -53,7 +53,7 @@ pub enum Button {
 /// What a button means: a key (both edges pass through, so CUE stays
 /// momentary), or quit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Key(KeyCode), Quit, Flip, Nothing }
+pub enum Action { Key(KeyCode), Quit, Flip, FlipBack, Nothing }
 
 /// The key a button stands for.  `list` = a list screen has the deck (the
 /// D-pad and B navigate); `select_held` = SELECT is down (START then quits).
@@ -75,6 +75,7 @@ pub fn action(b: Button, list: bool, select_held: bool) -> Action {
         P::R1     => K::KeyE,
         P::L2     => K::BracketLeft,
         P::R2     => K::BracketRight,
+        P::L3 if select_held => return Action::FlipBack,
         P::L3     => return Action::Flip,
         P::R3 if select_held => K::KeyX,
         P::R3     => K::KeyZ,
@@ -99,6 +100,7 @@ mod tests {
     #[test]
     fn the_jog_stick_click_flips_and_r3_zooms_both_ways() {
         assert_eq!(action(Button::L3, false, false), Action::Flip);
+        assert_eq!(action(Button::L3, false, true), Action::FlipBack);
         assert_eq!(action(Button::R3, false, false), Action::Key(KeyCode::KeyZ));
         assert_eq!(action(Button::R3, false, true), Action::Key(KeyCode::KeyX));
     }

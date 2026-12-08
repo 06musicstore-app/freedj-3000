@@ -25,6 +25,7 @@ impl Pcm {
     /// More (or all) of track `id`, still loading.
     pub fn of(id: u64, data: Vec<f32>) -> Pcm { Pcm { id, data } }
     /// No track.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn empty() -> Pcm { Pcm { id: 0, data: Vec::new() } }
     /// Which track this is.
     pub fn id(&self) -> u64 { self.id }

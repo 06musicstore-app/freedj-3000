@@ -542,7 +542,10 @@ waveform is the main one and the screen's controls and jog drive it. The other
 plays on behind and is drawn in the CDJ-3000 WAVEFORM view's stacked strip,
 named by its letter, title and tempo (`B  Second Track · 125.0`). **TAB**
 flips: the other layer comes to the front, and neither stops or skips. Layer B
-starts paused at its cue. `--audio-device-b <name>` sends B to its own sound
+starts paused at its cue. Up to four layers: `--deck-c c.mp3 --deck-d d.mp3`;
+then TAB goes on to the next layer (A → B → C → D), Shift+TAB back, F1-F4
+straight to one, and the layer you flipped from is the one shown behind (the
+outgoing and incoming pair). `--audio-device-b <name>` sends B to its own sound
 card (two outputs into a mixer); without it both share `--audio-device`. No
 crossfader: the layers go out as two decks do. Not yet: MIDI controllers drive
 layer A only, and Link reaches both layers by broadcast but a peer's unicast

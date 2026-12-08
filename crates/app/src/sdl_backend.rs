@@ -26,7 +26,7 @@
 use crate::renderer::{display_gain, ColorMode, Renderer, Viewports, WaveformParams};
 use crate::snapshot::DeckSnapshot;
 use crate::waveform_cpu::{self, Kind, Lut, OverviewKey, PxRect, WaveCache, WaveUpdate};
-use crate::{DeckApp, Host};
+use crate::Host;
 use anyhow::{anyhow, Context, Result};
 use opendeck_analysis::WaveformCache;
 use opendeck_analysis::waveform::WaveformColumn;
@@ -179,9 +179,17 @@ pub fn run(layers: &mut dyn crate::Layers) -> Result<()> {
             // above all, gathers several presses into one batch; those after
             // the flip went to the layer now behind, which never reads
             // them, and so were lost.)
-            if dual && matches!(ev, SdlEvent::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. }) {
-                layers.flip();
-                continue;
+            // TAB / Shift+TAB / F1-F4 (see `flip_key`).
+            if dual {
+                if let SdlEvent::KeyDown { scancode: Some(sc), keymod, repeat: false, .. } = &ev {
+                    let shift = keymod.intersects(sdl2::keyboard::Mod::LSHIFTMOD | sdl2::keyboard::Mod::RSHIFTMOD);
+                    let code = match sc { Scancode::F1 => Some(KeyCode::F1), Scancode::F2 => Some(KeyCode::F2),
+                                          Scancode::F3 => Some(KeyCode::F3), Scancode::F4 => Some(KeyCode::F4), s => keycode(*s) };
+                    if let Some(f) = code.and_then(|c| crate::flip_key(c, shift)) {
+                        layers.flip_by(f);
+                        continue;
+                    }
+                }
             }
             let app = layers.front();
             match &ev {

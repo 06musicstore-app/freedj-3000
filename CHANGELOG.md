@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Up to four layers behind one screen**: `--deck-c` and `--deck-d` add
+  layers C and D to the dual deck. TAB goes on to the next layer, Shift+TAB
+  back, F1-F4 straight to one; on a pad, the stick click goes on and SELECT
+  + stick click back. The layer you flipped from is the one shown behind
+  (in the WAVEFORM strip and on a handheld's panel), so flipping between
+  two shows each the other. Each layer is its own Link player.
 - **R36 handhelds** (RK3326: R36S, R36 Ultra and kin; not yet run on one):
   `deploy/pi/cross/build.sh r36` cross-builds against glibc 2.31 for ArkOS-era
   images, and `deploy/r36/package.sh` makes a PortMaster port (SDL renderer

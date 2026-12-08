@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI16, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use opendeck_analysis::waveform::{WaveformBuilder, WaveformColumn};
 
 /// Stem order everywhere in the deck: drums, vocal, harmonics.

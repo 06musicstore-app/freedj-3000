@@ -1055,7 +1055,7 @@ struct DeckApp {
     peer_wave: Option<(PeerWaveKey, Arc<remotewave::WaveData>)>,
     /// Dual deck: flip the screen to the other layer once this event is
     /// handled (the dev script's `layer`; TAB is caught before the deck).
-    flip_requested: bool,
+    flip_requested: Option<Flip>,
     /// The other deck for the panel under a handheld's screen, this frame:
     /// handed in by [`DualDeck`] (its layer behind), else a Link player's,
     /// found by the frame itself.  Taken by the frame.
@@ -1469,7 +1469,7 @@ impl DeckApp {
             peer_key:       None,
             link_peer_cols: None,
             handheld_panel: false,
-            flip_requested: false,
+            flip_requested: None,
         }
     }
 
@@ -2785,7 +2785,7 @@ impl DeckApp {
                 A::Stems(g) => { for (i, v) in g.iter().enumerate() { self.audio.stems.set_gain(i, *v); } log::info!("script: stems {g:?}"); }
                 A::DeckView => self.events.push(Event::Ui(UiEvent::DeckView)),
                 // Dual deck: `DualDeck` sees the request after this frame.
-                A::Layer => self.flip_requested = true,
+                A::Layer => self.flip_requested = Some(Flip::Next),
                 A::KeyShift(n) => self.apply(Event::Deck(ControlEvent::KeyShift { semitones: n })),
                 A::Seek(secs) => {
                     let len_s = self.audio.len() as f64 / (self.audio.sample_rate as f64 * self.audio.channels as f64);
@@ -3956,7 +3956,8 @@ impl DeckApp {
         match gamepad::action(b, list, self.shift_held) {
             gamepad::Action::Quit => pressed,
             // A dual deck flips layers; one deck has no other layer.
-            gamepad::Action::Flip => { if pressed { self.flip_requested = true; self.request_redraw(); } false }
+            gamepad::Action::Flip => { if pressed { self.flip_requested = Some(Flip::Next); self.request_redraw(); } false }
+            gamepad::Action::FlipBack => { if pressed { self.flip_requested = Some(Flip::Back); self.request_redraw(); } false }
             gamepad::Action::Key(k) => self.key_input(k, pressed, false),
             gamepad::Action::Nothing => false,
         }
@@ -5500,46 +5501,81 @@ impl DeckApp {
     }
 }
 
-/// Two decks behind one screen (`--deck-b`): a dual-layer deck.  Each layer
-/// is a whole deck — its own track, audio (and sound card, `--audio-device-b`),
-/// transport and Link player — and one at a time owns the window: its
-/// waveform is the main one and the screen's controls and the jog drive it.
-/// The other plays on behind and is drawn in the WAVEFORM view's stacked
-/// strip, from this process (no network).  TAB flips: the screen moves to the
-/// other layer, which becomes the main waveform, and the one that had it
-/// goes to the strip.  Neither deck stops or skips.
+/// Up to four decks behind one screen (`--deck-b`, `--deck-c`, `--deck-d`):
+/// a multi-layer deck.  Each layer is a whole deck — its own track, audio
+/// (and sound card, `--audio-device-b`), transport and Link player — and one
+/// at a time owns the window: its waveform is the main one and the screen's
+/// controls and the jog drive it.  The others play on behind.  The layer
+/// last in front is "the other deck": drawn in the WAVEFORM view's stacked
+/// strip (and on a handheld's panel), from this process (no network), so
+/// flipping between two shows each the other, the outgoing and incoming
+/// pair.  TAB flips to the next layer (A → B → C → D → A), Shift+TAB back,
+/// F1-F4 straight to one; the pad's stick click (L3) to the next, SELECT +
+/// L3 back.  Neither deck stops or skips.
 ///
-/// No mixer: the layers go out as two decks do (their own outputs, or summed
-/// by the sound server when they share one), never through a crossfader.
+/// No mixer: the layers go out as separate decks do (their own outputs, or
+/// summed by the sound server when they share one), never through a
+/// crossfader.
 struct DualDeck {
-    decks:  [DeckApp; 2],
+    decks:  Vec<DeckApp>,
     /// Which layer has the screen.
     active: usize,
+    /// The layer that had it before: the one shown behind it.
+    other:  usize,
 }
 
+/// Where to move the screen: the next layer, the one before, or layer `i`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flip { Next, Back, To(usize) }
+
 impl DualDeck {
-    fn new(a: DeckApp, b: DeckApp) -> DualDeck { DualDeck { decks: [a, b], active: 0 } }
+    fn new(decks: Vec<DeckApp>) -> DualDeck {
+        assert!(decks.len() >= 2, "a multi-layer deck has two layers or more");
+        DualDeck { decks, active: 0, other: 1 }
+    }
 
-    /// (the layer with the screen, the one behind it)
+    /// (the layer with the screen, the one shown behind it)
     fn layers(&mut self) -> (&mut DeckApp, &mut DeckApp) {
-        let [a, b] = &mut self.decks;
-        if self.active == 0 { (a, b) } else { (b, a) }
+        let (a, o) = (self.active, self.other);
+        if a < o {
+            let (l, r) = self.decks.split_at_mut(o);
+            (&mut l[a], &mut r[0])
+        } else {
+            let (l, r) = self.decks.split_at_mut(a);
+            (&mut r[0], &mut l[o])
+        }
     }
 
-    /// Move the screen to the other layer.
-    fn flip(&mut self) {
-        let (front, back) = self.layers();
-        if !back.take_screen(front) { return; }
-        // The layer now behind stops drawing the one now in front.
-        front.local_peer = None;
-        front.peer_playing = false;
-        self.active = 1 - self.active;
+    /// Move the screen to the next layer.
+    fn flip(&mut self) { let n = self.decks.len(); self.flip_to((self.active + 1) % n); }
+
+    /// Move the screen to the layer before.
+    fn flip_back(&mut self) { let n = self.decks.len(); self.flip_to((self.active + n - 1) % n); }
+
+    /// Move the screen to layer `to`; the one leaving it becomes the one
+    /// shown behind.
+    fn flip_to(&mut self, to: usize) {
+        if to == self.active || to >= self.decks.len() { return; }
+        let from = self.active;
+        let moved = {
+            let (lo, hi) = (from.min(to), from.max(to));
+            let (l, r) = self.decks.split_at_mut(hi);
+            let (f, t) = if from < to { (&mut l[lo], &mut r[0]) } else { (&mut r[0], &mut l[lo]) };
+            t.take_screen(f)
+        };
+        if !moved { return; }
+        // The layer now behind stops drawing the one that was behind it.
+        self.decks[from].local_peer = None;
+        self.decks[from].peer_playing = false;
+        self.decks[from].peer_deck = None;
+        self.other = from;
+        self.active = to;
         self.show_layer();
-        log::info!("dual deck: deck {} has the screen (Link player {})", self.layer_name(), self.decks[self.active].link.player());
+        log::info!("multi deck: deck {} has the screen (Link player {}), deck {} behind it", self.layer_name(), self.decks[to].link.player(), letter(from));
     }
 
-    /// A or B: the layer that has the screen.
-    fn layer_name(&self) -> char { if self.active == 0 { 'A' } else { 'B' } }
+    /// A, B, C or D: the layer that has the screen.
+    fn layer_name(&self) -> char { letter(self.active) }
 
     /// Name the layer in front in the window's title.
     fn show_layer(&self) {
@@ -5548,32 +5584,40 @@ impl DualDeck {
         }
     }
 
-    /// Controllers are wired to layer A's channel; while B has the screen
-    /// its deck controls (and display keys) go to B, so a one-deck
-    /// controller drives whichever layer is in front.  Loads from the
-    /// catalogue and the like stay with A.  Call before A's own tick.
+    /// Controllers are wired to layer A's channel; while another layer has
+    /// the screen its deck controls (and display keys) go there, so a
+    /// one-deck controller drives whichever layer is in front.  Loads from
+    /// the catalogue and the like stay with A.  Call before A's own tick.
     fn route_controls(&mut self) {
-        if self.active == 0 { return }
+        let a = self.active;
+        if a == 0 { return }
         let evs: Vec<Event> = self.decks[0].event_rx.try_iter().collect();
         for ev in evs {
             match ev {
-                Event::Deck(_) | Event::Ui(_) => { self.decks[1].events.push(ev); self.decks[1].request_redraw(); }
+                Event::Deck(_) | Event::Ui(_) => { self.decks[a].events.push(ev); self.decks[a].request_redraw(); }
                 other => self.decks[0].apply(other),
             }
         }
     }
 
-    /// The layer in front asked for the flip (the dev script's `layer`).
+    /// The layer in front asked for a flip (the pad, the dev script's
+    /// `layer`).
     fn flip_if_asked(&mut self) {
         let a = self.active;
-        if std::mem::take(&mut self.decks[a].flip_requested) { self.flip(); }
+        if let Some(f) = self.decks[a].flip_requested.take() { self.flip_by(f); }
     }
 
-    /// Hand the layer in front the one behind: for this frame's WAVEFORM
-    /// strip always, and on a handheld's panel its waveform in the
+    /// The layers behind: their queues, loads and DVS.
+    fn tick_behind(&mut self) {
+        let a = self.active;
+        for (i, d) in self.decks.iter_mut().enumerate() { if i != a { d.background_tick(); } }
+    }
+
+    /// Hand the layer in front the one shown behind it: for this frame's
+    /// WAVEFORM strip always, and on a handheld's panel its waveform in the
     /// renderer's second slot and its readouts too.
     fn feed_peer(&mut self) {
-        let behind = if self.active == 0 { 'B' } else { 'A' };
+        let behind = letter(self.other);
         let (front, back) = self.layers();
         if front.handheld_panel {
             let key = PeerKey::Local(back.path.clone(), back.waveform.len());
@@ -5597,11 +5641,31 @@ impl DualDeck {
     }
 }
 
-/// Is this a TAB press (not a repeat)?  The dual deck's flip.
-fn is_flip_key(event: &WindowEvent) -> bool {
-    matches!(event, WindowEvent::KeyboardInput {
-        event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::Tab), state: ElementState::Pressed, repeat: false, .. }, ..
+/// Layer `i`'s letter.
+fn letter(i: usize) -> char { (b'A' + i as u8) as char }
+
+/// What a key press does to a multi-layer deck: TAB next, Shift+TAB back,
+/// F1-F4 straight to a layer.  None: not a flip key.
+pub(crate) fn flip_key(code: KeyCode, shift: bool) -> Option<Flip> {
+    Some(match code {
+        KeyCode::Tab if shift => Flip::Back,
+        KeyCode::Tab => Flip::Next,
+        KeyCode::F1 => Flip::To(0),
+        KeyCode::F2 => Flip::To(1),
+        KeyCode::F3 => Flip::To(2),
+        KeyCode::F4 => Flip::To(3),
+        _ => return None,
     })
+}
+
+impl DualDeck {
+    fn flip_by(&mut self, f: Flip) {
+        match f {
+            Flip::Next => self.flip(),
+            Flip::Back => self.flip_back(),
+            Flip::To(i) => self.flip_to(i),
+        }
+    }
 }
 
 impl ApplicationHandler for DualDeck {
@@ -5612,7 +5676,9 @@ impl ApplicationHandler for DualDeck {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: winit::window::WindowId, event: WindowEvent) {
-        if is_flip_key(&event) { self.flip(); return; }
+        if let WindowEvent::KeyboardInput { event: KeyEvent { physical_key: PhysicalKey::Code(code), state: ElementState::Pressed, repeat: false, .. }, .. } = &event {
+            if let Some(f) = flip_key(*code, self.decks[self.active].shift_held) { self.flip_by(f); return; }
+        }
         if matches!(event, WindowEvent::RedrawRequested) { self.feed_peer(); }
         let a = self.active;
         self.decks[a].window_event(event_loop, id, event);
@@ -5622,11 +5688,11 @@ impl ApplicationHandler for DualDeck {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let a = self.active;
         self.route_controls();
-        self.decks[1 - a].background_tick();
+        self.tick_behind();
         self.decks[a].about_to_wait(event_loop);
         self.flip_if_asked();
-        // The layer behind has no window to wake the loop for it: see to it
-        // at least every 50 ms, whatever pace the one in front set.
+        // The layers behind have no window to wake the loop for them: see to
+        // them at least every 50 ms, whatever pace the one in front set.
         let soon = Instant::now() + Duration::from_millis(50);
         match event_loop.control_flow() {
             ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(soon)),
@@ -5643,14 +5709,14 @@ pub(crate) trait Layers {
     /// The deck with the screen.
     fn front(&mut self) -> &mut DeckApp;
     fn is_dual(&self) -> bool { false }
-    /// Move the screen to the other layer.
-    fn flip(&mut self) {}
     /// Between frames: the layer behind's work, a flip asked for.
     fn between_frames(&mut self) {}
     /// Just before the front layer draws.
     fn before_frame(&mut self) {}
     /// Flip now if the layer in front asked (the pad's flip button).
     fn flip_if_asked(&mut self) {}
+    /// Move the screen as a flip key asks (TAB, Shift+TAB, F1-F4).
+    fn flip_by(&mut self, _f: Flip) {}
 }
 
 impl Layers for DeckApp {
@@ -5660,41 +5726,48 @@ impl Layers for DeckApp {
 impl Layers for DualDeck {
     fn front(&mut self) -> &mut DeckApp { &mut self.decks[self.active] }
     fn is_dual(&self) -> bool { true }
-    fn flip(&mut self) { DualDeck::flip(self) }
     fn between_frames(&mut self) {
         self.route_controls();
-        let a = self.active;
-        self.decks[1 - a].background_tick();
+        self.tick_behind();
         self.flip_if_asked();
     }
     fn before_frame(&mut self) { self.feed_peer() }
     fn flip_if_asked(&mut self) { DualDeck::flip_if_asked(self) }
+    fn flip_by(&mut self, f: Flip) { DualDeck::flip_by(self, f) }
 }
 
-/// Run two decks as one dual-layer deck ([`DualDeck`]).  `autoplay`: start
-/// layer A playing, which happens here, after both are built.
-fn run_dual(a: Config, b: Config, autoplay: bool) -> Result<()> {
-    // Two Link players behind one address: one socket per port, every
-    // packet to both (prodj::share_ports).
+/// Run two to four decks as one multi-layer deck ([`DualDeck`]).
+/// `autoplay`: start layer A playing, which happens here, after all are
+/// built.
+fn run_dual(configs: Vec<Config>, autoplay: bool) -> Result<()> {
+    // Several Link players behind one address: one socket per port, every
+    // packet to each (prodj::share_ports).
     prodj::share_ports();
-    let mut deck_a = build(a, Platform::native())?;
-    // One media server per address: A's serves both layers' tracks, so B
-    // (whose own load is served while it is built) must find it first.
+    let mut configs = configs.into_iter();
+    let deck_a = build(configs.next().context("no layers")?, Platform::native())?;
+    // One media server per address: A's serves every layer's tracks, so the
+    // others (whose own load is served while they are built) must find it
+    // first.
     let lib = deck_a.link.library.lock().ok().and_then(|l| l.clone()).or_else(|| served_library(&deck_a.link));
     if let Ok(mut g) = DUAL_LIBRARY.lock() { *g = lib; }
-    let mut deck_b = build(b, Platform::native())?;
-    deck_b.link.serve_tracks.store(deck_a.link.serve_tracks.load(Ordering::Relaxed), Ordering::Relaxed);
-    // One OPENDECK_SCRIPT, run by whichever layer has the screen.
-    deck_b.script = None;
-    if autoplay && !deck_a.audio.current().is_empty() { deck_a.lock_in_play(); }
+    let serve = deck_a.link.serve_tracks.load(Ordering::Relaxed);
+    let mut decks = vec![deck_a];
+    for c in configs {
+        let mut d = build(c, Platform::native())?;
+        d.link.serve_tracks.store(serve, Ordering::Relaxed);
+        // One OPENDECK_SCRIPT, run by whichever layer has the screen.
+        d.script = None;
+        decks.push(d);
+    }
+    if autoplay && !decks[0].audio.current().is_empty() { decks[0].lock_in_play(); }
     #[cfg(feature = "renderer-sdl")]
     if want_sdl() {
-        let mut dual = DualDeck::new(deck_a, deck_b);
+        let mut dual = DualDeck::new(decks);
         return sdl_backend::run(&mut dual);
     }
     let event_loop = os::event_loop(false)?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut dual = DualDeck::new(deck_a, deck_b);
+    let mut dual = DualDeck::new(decks);
     event_loop.run_app(&mut dual).context("event loop error")?;
     Ok(())
 }
@@ -6146,8 +6219,9 @@ pub fn desktop_main() -> Result<()> {
     // `--deck` then tags what it learns.
     let mut midi_learn = false;
     let mut deck_tag: Option<surface::config::Deck> = None;
-    // Dual deck: a second layer behind the same screen (TAB flips).
+    // Multi deck: more layers behind the same screen (TAB flips).
     let mut deck_b: Option<PathBuf> = None;
+    let mut more_layers: Vec<PathBuf> = Vec::new();
     let mut audio_b: Option<String> = None;
     let mut player_b: Option<u8> = None;
     while let Some(a) = args.next() {
@@ -6167,6 +6241,7 @@ pub fn desktop_main() -> Result<()> {
             "--audio-device" => std::env::set_var("OPENDECK_AUDIO_DEVICE",
                 args.next().context("--audio-device needs part of a device's name (--list-audio-devices shows them)")?),
             "--deck-b" => deck_b = Some(args.next().context("--deck-b needs the track for the second layer")?.into()),
+            "--deck-c" | "--deck-d" => more_layers.push(args.next().with_context(|| format!("{a} needs the track for that layer"))?.into()),
             "--audio-device-b" => audio_b = Some(args.next().context("--audio-device-b needs part of a device's name (--list-audio-devices shows them)")?),
             "--player-b" => player_b = Some(args.next().and_then(|v| v.parse().ok()).filter(|n| (1..=6).contains(n)).context("--player-b needs a number 1-6")?),
             "--audio-period" => {
@@ -6195,19 +6270,28 @@ pub fn desktop_main() -> Result<()> {
     // Dev: OPENDECK_AUTOPLAY=0 boots paused at the cue, as the iOS app does.
     let autoplay = std::env::var("OPENDECK_AUTOPLAY").map(|v| v != "0").unwrap_or(true);
     let browse_root = music_dir(path.is_none());
+    if deck_b.is_none() && !more_layers.is_empty() { bail!("--deck-c / --deck-d need --deck-b first"); }
     if let Some(b) = deck_b {
-        if !b.exists() { bail!("file not found: {}", b.display()); }
-        // Layer B's Link number: as given, else the one after A's (so the two
-        // never claim the same number from one address), else AUTO.
-        let player_b = player_b.or(player.map(|p| p % 4 + 1));
-        // Layer A starts playing only once B is built: B's decode and analysis
-        // starved A's audio thread for 25-38 ms at every start otherwise.
-        let a = Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root: browse_root.clone(),
-                         autoplay: false, controllers, host: None, follow, audio_device: None, second_layer: false };
-        // Layer B starts paused at its cue, so the two don't start together.
-        let b = Config { track: Some(b), player: player_b, default_player: 2, deck_channel: 1, link_send, browse_root,
-                         autoplay: false, controllers: None, host: None, follow: None, audio_device: audio_b, second_layer: true };
-        return run_dual(a, b, autoplay);
+        let layers: Vec<PathBuf> = std::iter::once(b).chain(more_layers).collect();
+        if layers.len() > 3 { bail!("four layers at most (--deck-b, --deck-c, --deck-d)"); }
+        for t in &layers { if !t.exists() { bail!("file not found: {}", t.display()); } }
+        // Layer A starts playing only once the others are built: B's decode
+        // and analysis starved A's audio thread for 25-38 ms at every start
+        // otherwise.
+        let mut configs = vec![Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root: browse_root.clone(),
+                                        autoplay: false, controllers, host: None, follow, audio_device: None, second_layer: false }];
+        for (k, t) in layers.into_iter().enumerate() {
+            let i = k + 1;
+            // Each layer's Link number: B's as given, else the ones after
+            // A's (so no two claim the same number from one address), else
+            // AUTO.
+            let p = if i == 1 { player_b.or(player.map(|p| p % 4 + 1)) } else { player.map(|p| (p - 1 + i as u8) % 4 + 1) };
+            // The others start paused at their cue, so they don't start together.
+            configs.push(Config { track: Some(t), player: p, default_player: i as u8 + 1, deck_channel: i as u8, link_send, browse_root: browse_root.clone(),
+                                  autoplay: false, controllers: None, host: None, follow: None,
+                                  audio_device: if i == 1 { audio_b.clone() } else { None }, second_layer: true });
+        }
+        return run_dual(configs, autoplay);
     }
     run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None, second_layer: false })
 }
@@ -6771,7 +6855,7 @@ mod dual_deck_tests {
     /// slot, and it stays in the WAVEFORM strip too (the CDJ-3000's view).
     #[test]
     fn the_handheld_panel_gets_the_layer_behind() {
-        let mut dual = DualDeck::new(deck_with_wave(8.0), deck_with_wave(8.0));
+        let mut dual = DualDeck::new(vec![deck_with_wave(8.0), deck_with_wave(8.0)]);
         dual.decks[1].beat_grid = Some(BeatGrid::new_constant(0, 125.0));
         dual.decks[1].send(ControlEvent::PlayPause);
         dual.decks[1].run(1.0);
@@ -6801,7 +6885,7 @@ mod dual_deck_tests {
         let (tx, rx) = mpsc::channel();
         let mut a = deck(20.0);
         a.event_rx = rx;
-        let mut dual = DualDeck::new(a, deck(20.0));
+        let mut dual = DualDeck::new(vec![a, deck(20.0)]);
         let playing = |d: &DeckApp| d.audio.playing.load(Ordering::Relaxed);
 
         dual.active = 1;   // as after a flip (no window here to move)
@@ -6824,7 +6908,7 @@ mod dual_deck_tests {
     /// PLAY with B on the screen, and A is left alone.
     #[test]
     fn keys_and_pad_act_on_the_layer_in_front() {
-        let mut dual = DualDeck::new(deck(20.0), deck(20.0));
+        let mut dual = DualDeck::new(vec![deck(20.0), deck(20.0)]);
         let playing = |d: &DeckApp| d.audio.playing.load(Ordering::Relaxed);
         dual.active = 1;   // as after a flip (no window here to move)
         Layers::front(&mut dual).key_input(KeyCode::Space, true, false);
@@ -6841,6 +6925,60 @@ mod dual_deck_tests {
         assert!(!playing(&dual.decks[0]));
     }
 
+    /// Four layers: a controller drives the one in front (C here), the one
+    /// flipped from (A) is the other deck shown behind it, and the layers
+    /// pair up whichever order they are in.
+    #[test]
+    fn four_layers_drive_the_front_and_show_the_one_flipped_from() {
+        let (tx, rx) = mpsc::channel();
+        let mut a = deck_with_wave(4.0);
+        a.event_rx = rx;
+        let mut dual = DualDeck::new(vec![a, deck_with_wave(5.0), deck_with_wave(6.0), deck_with_wave(7.0)]);
+        let playing = |d: &DeckApp| d.audio.playing.load(Ordering::Relaxed);
+        let secs = |d: &DeckApp| (d.audio.len() / 2) as f32 / d.audio.sample_rate as f32;
+
+        // As after F3 from A (no window here to move).
+        (dual.active, dual.other) = (2, 0);
+        tx.send(Event::Deck(ControlEvent::PlayPause)).unwrap();
+        Layers::between_frames(&mut dual);
+        for e in std::mem::take(&mut dual.decks[2].events) { dual.decks[2].apply(e); }
+        assert!(playing(&dual.decks[2]), "C in front: the controller's PLAY is C's");
+        assert!((0..4).filter(|i| *i != 2).all(|i| !playing(&dual.decks[i])), "and no one else's");
+
+        dual.feed_peer();
+        let label = dual.decks[2].local_peer.as_ref().and_then(|v| v.label.clone()).expect("C sees A");
+        assert!(label.starts_with("A  "), "{label}");
+
+        for (f, o) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
+            (dual.active, dual.other) = (f, o);
+            let (front, back) = dual.layers();
+            assert_eq!((secs(front).round(), secs(back).round()), (4.0 + f as f32, 4.0 + o as f32), "front {f}, other {o}");
+        }
+    }
+
+    /// TAB goes on to the next layer, Shift+TAB back, F1-F4 straight to
+    /// one; the pad's stick click on, SELECT + stick click back.
+    #[test]
+    fn the_flip_keys() {
+        assert_eq!(flip_key(KeyCode::Tab, false), Some(Flip::Next));
+        assert_eq!(flip_key(KeyCode::Tab, true), Some(Flip::Back));
+        assert_eq!(flip_key(KeyCode::F1, false), Some(Flip::To(0)));
+        assert_eq!(flip_key(KeyCode::F4, true), Some(Flip::To(3)));
+        assert_eq!(flip_key(KeyCode::Space, false), None);
+        let mut d = deck(2.0);
+        d.pad_input(gamepad::Button::Select, true);
+        d.pad_input(gamepad::Button::L3, true);
+        assert_eq!(d.flip_requested, Some(Flip::Back));
+    }
+
+    /// A flip to a layer that isn't there (F4 with two) does nothing.
+    #[test]
+    fn a_flip_to_a_missing_layer_does_nothing() {
+        let mut dual = DualDeck::new(vec![deck(2.0), deck(2.0)]);
+        dual.flip_to(3);
+        assert_eq!((dual.active, dual.other), (0, 1));
+    }
+
     /// An empty deck has nothing to show behind the other.
     #[test]
     fn an_empty_layer_has_no_view() {
@@ -6851,7 +6989,7 @@ mod dual_deck_tests {
     /// title and tempo, and draws at the full rate while it plays.
     #[test]
     fn the_strip_names_the_layer_behind() {
-        let mut dual = DualDeck::new(deck_with_wave(4.0), deck_with_wave(4.0));
+        let mut dual = DualDeck::new(vec![deck_with_wave(4.0), deck_with_wave(4.0)]);
         dual.feed_peer();
         let label = dual.decks[0].local_peer.as_ref().and_then(|v| v.label.clone()).expect("A sees B");
         assert!(label.starts_with("B  "), "{label}");
@@ -6864,11 +7002,11 @@ mod dual_deck_tests {
     /// nothing: the controls stay on the layer that has them.
     #[test]
     fn a_flip_without_a_window_keeps_the_layers_as_they_are() {
-        let mut dual = DualDeck::new(deck_with_wave(2.0), deck_with_wave(2.0));
-        dual.decks[0].flip_requested = true;
+        let mut dual = DualDeck::new(vec![deck_with_wave(2.0), deck_with_wave(2.0)]);
+        dual.decks[0].flip_requested = Some(Flip::Next);
         dual.flip_if_asked();
         assert_eq!(dual.active, 0);
-        assert!(!dual.decks[0].flip_requested, "the request is used up");
+        assert!(dual.decks[0].flip_requested.is_none(), "the request is used up");
     }
 }
 
