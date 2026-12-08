@@ -15,6 +15,11 @@
 //! | `OPENDECK_AES67_NAME` | `OpenDeck <host>` | the name the mixer lists |
 //! | `OPENDECK_PTP` | on | `off`: never follow a grandmaster |
 //! | `OPENDECK_PTP_DOMAIN` | 0 | |
+//!
+//! A multi-layer deck (`--deck-b` … `--deck-d`) sends one stream per layer,
+//! named `<name> A` … `<name> D`, each to its own group: layer i to the
+//! group's last number + i (`239.69.c.d`, `239.69.c.d+1`, …).  The layers
+//! share one PTP follower.
 
 use crate::audio::try_realtime;
 use crate::audio_out::{AudioOut, Format, RenderSource, Running};
@@ -44,11 +49,7 @@ impl AudioOut for Aes67Out {
 
     fn start(self: Box<Self>, src: RenderSource) -> Result<Running> {
         let clock = match self.ptp.clone() {
-            Some(p) => Clock::follow(p).unwrap_or_else(|e| {
-                log::warn!("aes67: can't listen for PTP ({e}); sending on the host's clock. \
-                            On Linux ports 319/320 need net.ipv4.ip_unprivileged_port_start <= 319");
-                Clock::free()
-            }),
+            Some(p) => shared_clock(p),
             None => Clock::free(),
         };
         let wait = self.ptp.is_some();
@@ -98,13 +99,36 @@ impl AudioOut for Aes67Out {
     }
 }
 
-/// `OPENDECK_OUT=aes67`: the output from the environment.
-pub fn from_env() -> Option<Result<Box<dyn AudioOut>>> {
-    if !std::env::var("OPENDECK_OUT").is_ok_and(|v| v.eq_ignore_ascii_case("aes67")) { return None; }
-    Some(build_from_env().map(|o| Box::new(o) as Box<dyn AudioOut>))
+/// One PTP follower per process, whatever number of streams it sends: the
+/// layers of a multi-layer deck all run on it.
+fn shared_clock(p: PtpConfig) -> Clock {
+    static SHARED: std::sync::Mutex<Option<Clock>> = std::sync::Mutex::new(None);
+    let mut g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(|| Clock::follow(p).unwrap_or_else(|e| {
+        log::warn!("aes67: can't listen for PTP ({e}); sending on the host's clock. \
+                    On Linux ports 319/320 need net.ipv4.ip_unprivileged_port_start <= 319");
+        Clock::free()
+    })).clone()
 }
 
-fn build_from_env() -> Result<Aes67Out> {
+/// `OPENDECK_OUT=aes67`: the output from the environment.  `layer`: which
+/// layer of a multi-layer deck this is (its own stream), None for a deck on
+/// its own.
+pub fn from_env(layer: Option<u8>) -> Option<Result<Box<dyn AudioOut>>> {
+    if !std::env::var("OPENDECK_OUT").is_ok_and(|v| v.eq_ignore_ascii_case("aes67")) { return None; }
+    Some(build_from_env(layer).map(|o| Box::new(o) as Box<dyn AudioOut>))
+}
+
+/// Layer `layer`'s stream: its group (the last number + the layer) and its
+/// name (the letter after it).  A deck on its own keeps both as given.
+pub fn for_layer(dest: SocketAddrV4, name: &str, layer: Option<u8>) -> (SocketAddrV4, String) {
+    let Some(i) = layer else { return (dest, name.to_string()) };
+    let o = dest.ip().octets();
+    let ip = Ipv4Addr::new(o[0], o[1], o[2], o[3].wrapping_add(i));
+    (SocketAddrV4::new(ip, dest.port()), format!("{name} {}", (b'A' + i) as char))
+}
+
+fn build_from_env(layer: Option<u8>) -> Result<Aes67Out> {
     let want = std::env::var("OPENDECK_AES67_IF").ok().filter(|s| !s.is_empty());
     let (iface, ip) = pick_iface(want.as_deref())?;
     let dest = match std::env::var("OPENDECK_AES67_DEST").ok().filter(|s| !s.is_empty()) {
@@ -113,6 +137,7 @@ fn build_from_env() -> Result<Aes67Out> {
     };
     let name = std::env::var("OPENDECK_AES67_NAME").ok().filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("OpenDeck {}", opendeck_net::host_label()));
+    let (dest, name) = for_layer(dest, &name, layer);
     let mac = opendeck_net::mac(&iface).unwrap_or_else(|| { let o = ip.octets(); [0x02, 0, o[0], o[1], o[2], o[3]] });
     let ptp_on = !std::env::var("OPENDECK_PTP").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("off"));
     let ptp = ptp_on.then(|| {
@@ -172,6 +197,56 @@ mod tests {
         assert_eq!(parse_dest("239.69.1.2").unwrap().to_string(), "239.69.1.2:5004");
         assert_eq!(parse_dest("127.0.0.1:6000").unwrap().to_string(), "127.0.0.1:6000");
         assert!(parse_dest("nope").is_err());
+    }
+
+    #[test]
+    fn each_layer_gets_its_own_group_and_name() {
+        let d = parse_dest("239.69.68.63").unwrap();
+        assert_eq!(for_layer(d, "OpenDeck pi", None), (d, "OpenDeck pi".to_string()));
+        let (g, n) = for_layer(d, "OpenDeck pi", Some(0));
+        assert_eq!((g.to_string(), n.as_str()), ("239.69.68.63:5004".into(), "OpenDeck pi A"));
+        let (g, n) = for_layer(d, "OpenDeck pi", Some(3));
+        assert_eq!((g.to_string(), n.as_str()), ("239.69.68.66:5004".into(), "OpenDeck pi D"));
+    }
+
+    /// Four layers, four streams: each layer's audio reaches its own
+    /// receiver (layer i at the base address + i), and only its own.
+    #[test]
+    fn four_layers_send_four_streams() {
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = first.local_addr().unwrap().port();
+        let mut rxs = vec![first];
+        for i in 2..=4u8 { rxs.push(UdpSocket::bind((Ipv4Addr::new(127, 0, 0, i), port)).unwrap()); }
+        let sap = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sap_at = match sap.local_addr().unwrap() { std::net::SocketAddr::V4(a) => a, _ => unreachable!() };
+        let base = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let sr = 48_000usize;
+        let decks: Vec<AudioHandle> = (0..4u8).map(|i| {
+            let (dest, name) = for_layer(base, "OpenDeck test", Some(i));
+            let out = Aes67Out {
+                stream: StreamConfig { name, source: Ipv4Addr::LOCALHOST, dest, channels: 2, frames_per_packet: FRAMES_PER_PACKET,
+                                       mac: [2, 0, 0, 0, 0, i], sap: Some(sap_at), sap_interval: Duration::from_secs(30) },
+                ptp: None,
+            };
+            let h = AudioHandle::open(Box::new(out), None).unwrap();
+            // Each its own level: 0.1, 0.2, 0.3, 0.4.
+            h.load_samples(Arc::new(crate::pcm::Pcm::new(vec![0.1 * (i + 1) as f32; sr * 2 * 4])), sr as u32, 2).unwrap();
+            h.set_playing(true);
+            h
+        }).collect();
+        std::thread::sleep(Duration::from_millis(400));
+        let mut buf = [0u8; 2048];
+        for (i, rx) in rxs.iter().enumerate() {
+            rx.set_nonblocking(true).unwrap();
+            while rx.recv_from(&mut buf).is_ok() {}
+            rx.set_nonblocking(false).unwrap();
+            rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (n, _) = rx.recv_from(&mut buf).unwrap();
+            let p = rtp::parse(&buf[..n]).unwrap();
+            let level = rtp::samples(p.payload)[0];
+            assert!((level - 0.1 * (i + 1) as f32).abs() < 0.01, "receiver {i} hears {level}, layer {i}'s level is {}", 0.1 * (i + 1) as f32);
+        }
+        drop(decks);
     }
 
     /// A deck playing a 1 kHz tone to the network: a receiver gets 1 ms

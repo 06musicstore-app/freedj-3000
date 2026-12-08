@@ -88,7 +88,9 @@ what was tested where, is [docs/FEATURES.md](docs/FEATURES.md).
   +16 %.
 - OUTPUT GAIN: 0 to −30 dB, never a boost, ramped so a change never clicks.
 - AES67 network output (`OPENDECK_OUT=aes67`): straight into a networked
-  mixer, no sound card, on the mixer's PTP clock.
+  mixer, no sound card, on the mixer's PTP clock. A multi-layer deck sends
+  one stream per layer (`OpenDeck <host> A` … `D`), each on its own mixer
+  channel.
 
 **Tracks and library**
 - MP3, AAC/M4A, ALAC, FLAC, WAV, AIFF and OGG Vorbis; any sample rate;

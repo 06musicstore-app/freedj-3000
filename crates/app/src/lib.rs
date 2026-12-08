@@ -6152,10 +6152,12 @@ pub struct Config {
     /// layer (`--audio-device-b`).  `None` = `--audio-device` /
     /// OPENDECK_AUDIO_DEVICE, else the host's default output.
     pub audio_device: Option<String>,
-    /// A dual deck's second layer: it serves no music folder of its own
-    /// (the first layer's media server serves both layers' tracks, one
-    /// server per address) and its controllers come through the first.
-    pub second_layer: bool,
+    /// Which layer of a multi-layer deck this is (0 = A, 1-3 = B-D); None
+    /// for a deck on its own.  Layers after A serve no music folder of
+    /// their own (A's media server serves every layer's tracks, one server
+    /// per address) and their controllers come through A; each sends its
+    /// own AES67 stream.
+    pub layer: Option<u8>,
 }
 
 /// What a deck inside a plugin host shares with the plugin.
@@ -6279,7 +6281,7 @@ pub fn desktop_main() -> Result<()> {
         // and analysis starved A's audio thread for 25-38 ms at every start
         // otherwise.
         let mut configs = vec![Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root: browse_root.clone(),
-                                        autoplay: false, controllers, host: None, follow, audio_device: None, second_layer: false }];
+                                        autoplay: false, controllers, host: None, follow, audio_device: None, layer: Some(0) }];
         for (k, t) in layers.into_iter().enumerate() {
             let i = k + 1;
             // Each layer's Link number: B's as given, else the ones after
@@ -6289,11 +6291,11 @@ pub fn desktop_main() -> Result<()> {
             // The others start paused at their cue, so they don't start together.
             configs.push(Config { track: Some(t), player: p, default_player: i as u8 + 1, deck_channel: i as u8, link_send, browse_root: browse_root.clone(),
                                   autoplay: false, controllers: None, host: None, follow: None,
-                                  audio_device: if i == 1 { audio_b.clone() } else { None }, second_layer: true });
+                                  audio_device: if i == 1 { audio_b.clone() } else { None }, layer: Some(i as u8) });
         }
         return run_dual(configs, autoplay);
     }
-    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None, second_layer: false })
+    run(Config { track: path, player, default_player: 1, deck_channel, link_send, browse_root, autoplay, controllers, host: None, follow, audio_device: None, layer: None })
 }
 
 /// The Link player number to claim (0 = AUTO): the one given, else MENU's,
@@ -6437,7 +6439,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
             log::info!("plugin host output at {} Hz", h.sample_rate);
             Box::new(audio_out::HostOut { sample_rate: h.sample_rate, slot: Arc::clone(&h.output) })
         }
-        (None, None) => match network_output() {
+        (None, None) => match network_output(cfg.layer) {
             Some(o) => o?,
             None => audio_cpal::output(cfg.audio_device.clone().or_else(audio_cpal::wanted_device))?,
         },
@@ -6510,7 +6512,7 @@ fn build(cfg: Config, platform: Platform) -> Result<DeckApp> {
     // Serve our music folder to the other decks as a Link media source (dbserver
     // + NFS, like a CDJ with a stick in it).  OPENDECK_SERVE=0 disables; a port
     // we cannot bind (111 needs privilege on Linux) just logs and skips.
-    if !cfg.second_layer && std::env::var("OPENDECK_SERVE").map(|v| v != "0").unwrap_or(true) {
+    if cfg.layer.unwrap_or(0) == 0 && std::env::var("OPENDECK_SERVE").map(|v| v != "0").unwrap_or(true) {
         // A bare file name ("opendeck track.mp3") has an empty parent: that
         // is the current folder, not a path to scan.
         let serve_root = browse_root.clone().or_else(|| track.as_ref().and_then(|t| t.parent()
@@ -7654,7 +7656,7 @@ pub extern "C" fn freedj_ios_main() {
         Some(t) => log::info!("track: {}", t.display()),
         None => log::info!("no audio in Documents — booting to an empty deck; add tracks via the Files app"),
     }
-    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None, audio_device: None, second_layer: false }) {
+    if let Err(e) = run(Config { track, player, default_player, deck_channel: 0, link_send: true, browse_root: Some(docs), autoplay: false, controllers: None, host: None, follow: None, audio_device: None, layer: None }) {
         log::error!("freedj_ios_main: {e:#}");
     }
 }
@@ -9548,6 +9550,6 @@ mod rb_rgb_tests {
 
 /// `OPENDECK_OUT=aes67`: the deck to the network instead of a sound card.
 #[cfg(not(target_arch = "wasm32"))]
-fn network_output() -> Option<Result<Box<dyn audio_out::AudioOut>>> { audio_aes67::from_env() }
+fn network_output(layer: Option<u8>) -> Option<Result<Box<dyn audio_out::AudioOut>>> { audio_aes67::from_env(layer) }
 #[cfg(target_arch = "wasm32")]
-fn network_output() -> Option<Result<Box<dyn audio_out::AudioOut>>> { None }
+fn network_output(_layer: Option<u8>) -> Option<Result<Box<dyn audio_out::AudioOut>>> { None }

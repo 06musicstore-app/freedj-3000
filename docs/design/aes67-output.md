@@ -28,6 +28,13 @@ is the same idea from the other side.
   reference clock: `ts-refclk:ptp=IEEE1588-2008:<grandmaster>:<domain>` when
   locked, `ts-refclk:localmac=<mac>` when free. Withdrawn (SAP delete) on exit.
 - **QoS:** DSCP AF41 for audio, EF for PTP, AES67's classes.
+- **Layers** (2026-12-07): a multi-layer deck (`--deck-b` … `--deck-d`)
+  sends one stream per layer, so each lands on its own mixer channel:
+  layer i goes to the group's last number + i (`239.69.c.d`, `.d+1`, …;
+  with `OPENDECK_AES67_DEST` the same, from the address given) and is
+  named with its letter (`OpenDeck <host> A` … `D`). The layers share one
+  PTP follower (one pair of sockets on 319/320, one fit). Four layers are
+  four 1 ms streams: about 9.4 Mbit/s on the wire.
 
 ## The clock
 

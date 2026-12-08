@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **One AES67 stream per layer**: with `OPENDECK_OUT=aes67`, a multi-layer
+  deck sends each layer as its own stream, `OpenDeck <host> A` … `D`, layer
+  i to the group's last number + i, so each lands on its own mixer channel.
+  The layers share one PTP follower. (They all went to one group under one
+  name before.)
 - **Up to four layers behind one screen**: `--deck-c` and `--deck-d` add
   layers C and D to the dual deck. TAB goes on to the next layer, Shift+TAB
   back, F1-F4 straight to one; on a pad, the stick click goes on and SELECT
