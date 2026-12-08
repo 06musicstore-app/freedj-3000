@@ -86,6 +86,13 @@ All notable changes to this project will be documented in this file.
   opts out.
 
 ### Fixed
+- **Dual deck on SDL (R36, Pi): keys pressed during a flip were lost.** A
+  flip waited for the end of the input batch, so the keys and pad buttons
+  after TAB (or the pad's flip) in the same batch went to the layer that had
+  just gone behind, which never read them; it then acted on them, stale, when
+  it next came to the front. Under qemu, and on a slow board, a flip's own
+  frame is long enough to gather the next press. The screen now moves at the
+  flip itself, and every key after it is the new front layer's.
 - `docs/design/rt-audio-isolation.md` said "nothing here is implemented yet"
   long after the xrun counter, `SCHED_FIFO` and the ring-sizing work had
   landed. It now carries a state table per layer, so the remaining work (CPU

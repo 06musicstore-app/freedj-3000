@@ -166,21 +166,26 @@ pub fn run(layers: &mut dyn crate::Layers) -> Result<()> {
     loop {
         // The layer behind: its queue, loads and DVS; a flip it asked for.
         layers.between_frames();
-        let mut flip = false;
         let mut quit = false;
         let mut resized = false;
-        {
-        let app = layers.front();
         // ── Events ───────────────────────────────────────────────────────
-        let pending: Vec<SdlEvent> = match app.host.as_mut() {
+        let pending: Vec<SdlEvent> = match layers.front().host.as_mut() {
             Some(Host::Sdl(h)) => h.pump.poll_iter().collect(),
             _ => Vec::new(),
         };
         for ev in pending {
+            // A flip moves the screen at once, mid-batch: the keys after
+            // it are the new front layer's.  (A slow frame, a flip's own
+            // above all, gathers several presses into one batch; those after
+            // the flip went to the layer now behind, which never reads
+            // them, and so were lost.)
+            if dual && matches!(ev, SdlEvent::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. }) {
+                layers.flip();
+                continue;
+            }
+            let app = layers.front();
             match &ev {
                 SdlEvent::Quit { .. } => quit = true,
-                // A dual deck's flip (TAB, as on the winit window).
-                SdlEvent::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. } if dual => { flip = true; continue; }
                 SdlEvent::KeyDown { scancode: Some(sc), repeat, .. } => {
                     if let Some(code) = keycode(*sc) { if app.key_input(code, true, *repeat) { quit = true; } }
                 }
@@ -213,17 +218,18 @@ pub fn run(layers: &mut dyn crate::Layers) -> Result<()> {
                 _ => {}
             }
             if let Some(Host::Sdl(h)) = app.host.as_mut() { h.translate(&ev); }
+            // The pad's flip button, at once too.
+            layers.flip_if_asked();
         }
         if resized {
             // The canvas is the truth for the pixel size; the host caches it.
+            let app = layers.front();
             let px = app.renderer.as_mut().map(|r| { r.resize(0, 0); r.surface_size() });
             if let (Some(px), Some(Host::Sdl(h))) = (px, app.host.as_mut()) {
                 if px.0 > 0 && px.1 > 0 { h.size_px = px; }
             }
         }
-        }
         if quit { break; }
-        if flip { layers.flip(); }
 
         // ── Frame ────────────────────────────────────────────────────────
         layers.before_frame();

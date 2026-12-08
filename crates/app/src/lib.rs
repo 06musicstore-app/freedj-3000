@@ -5646,6 +5646,8 @@ pub(crate) trait Layers {
     fn between_frames(&mut self) {}
     /// Just before the front layer draws.
     fn before_frame(&mut self) {}
+    /// Flip now if the layer in front asked (the pad's flip button).
+    fn flip_if_asked(&mut self) {}
 }
 
 impl Layers for DeckApp {
@@ -5663,6 +5665,7 @@ impl Layers for DualDeck {
         self.flip_if_asked();
     }
     fn before_frame(&mut self) { self.feed_peer() }
+    fn flip_if_asked(&mut self) { DualDeck::flip_if_asked(self) }
 }
 
 /// Run two decks as one dual-layer deck ([`DualDeck`]).  `autoplay`: start
@@ -6812,6 +6815,27 @@ mod dual_deck_tests {
         Layers::between_frames(&mut dual);
         dual.decks[0].apply_queued();
         assert!(playing(&dual.decks[0]), "A in front again: A's");
+    }
+
+    /// The deck's own keys and pad buttons act on the layer in front: B's
+    /// PLAY with B on the screen, and A is left alone.
+    #[test]
+    fn keys_and_pad_act_on_the_layer_in_front() {
+        let mut dual = DualDeck::new(deck(20.0), deck(20.0));
+        let playing = |d: &DeckApp| d.audio.playing.load(Ordering::Relaxed);
+        dual.active = 1;   // as after a flip (no window here to move)
+        Layers::front(&mut dual).key_input(KeyCode::Space, true, false);
+        Layers::front(&mut dual).key_input(KeyCode::Space, false, false);
+        Layers::between_frames(&mut dual);
+        for e in std::mem::take(&mut dual.decks[1].events) { dual.decks[1].apply(e); }
+        assert!(playing(&dual.decks[1]), "SPACE with B in front plays B");
+        assert!(!playing(&dual.decks[0]), "and leaves A alone");
+
+        Layers::front(&mut dual).pad_input(gamepad::Button::B, true);
+        Layers::between_frames(&mut dual);
+        for e in std::mem::take(&mut dual.decks[1].events) { dual.decks[1].apply(e); }
+        assert!(!playing(&dual.decks[1]), "the pad's PLAY/PAUSE pauses B");
+        assert!(!playing(&dual.decks[0]));
     }
 
     /// An empty deck has nothing to show behind the other.
