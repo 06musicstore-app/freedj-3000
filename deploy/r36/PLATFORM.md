@@ -46,10 +46,16 @@ shell over the network, a boot service is installed on the handheld:
 - On the computer: `R36SH_HOST=<its LAN address> deploy/r36/r36sh.py 'cmd'`.
   Give the computer a fixed address (a DHCP reservation): the handheld dials
   that number.
-- Installing it (once, over the USB shell): `--put` `remote.sh` and
-  `opendeck-remote.service` to those paths and `dial-hosts.txt` with the
-  computer's address, then `systemctl daemon-reload; systemctl enable
-  opendeck-remote`.
+- Installing it (once, over the USB shell): `deploy/r36/r36sh.py
+  --install-remote <computer's LAN address>`. It puts `remote.sh`, the
+  service, the USB Ethernet modules (`target/r36-kmod/out`, below) and
+  `dial-hosts.txt` on the handheld and enables the service.
+- **More than one handheld:** each dials its own port, so a command can't
+  land on the wrong one. Give the second `--install-remote <address>
+  --dial-port 4446` (a third 4448: the next number up carries `--put`'s
+  file), then `R36SH_HOST=<address> R36SH_PORT=4446 deploy/r36/r36sh.py …`.
+  Without `dial-port` a unit uses 4444. `deploy/r36/test_two_units.sh`
+  checks this with two fake units.
 
 There is no SSH server on this EmuELEC build (`ee_ssh.enabled=1` in its
 config, no sshd), which is why it dials out.

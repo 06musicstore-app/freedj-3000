@@ -8,6 +8,12 @@ runs the command, prints its output and hangs up.
 
     deploy/r36/r36sh.py 'dmesg | tail'
     deploy/r36/r36sh.py --put build/opendeck /storage/roms/ports/opendeck/opendeck
+    deploy/r36/r36sh.py --install-remote 192.168.68.64 [--dial-port 4446]
+
+--install-remote sets up a handheld (over the cable) for the network shell:
+the boot service, remote.sh, the USB Ethernet modules, and the computer it
+dials.  A second handheld gets its own --dial-port (4446, 4448: the next
+number up carries --put's file), then R36SH_PORT=4446 talks to that one.
 
 The computer's end of the cable needs 10.55.0.1/24 (deploy/r36/README.md).
 """
@@ -15,7 +21,9 @@ import base64, os, socket, sys, time, uuid
 
 # The cable's address, or this computer's LAN address when the handheld is
 # on the network (R36SH_HOST=192.168.68.64).
-HOST, PORT = os.environ.get("R36SH_HOST", "10.55.0.1"), 4444
+# R36SH_PORT: which handheld, when several dial the same computer (each
+# one's opendeck/dial-port; USB Link over the cable is always 4444).
+HOST, PORT = os.environ.get("R36SH_HOST", "10.55.0.1"), int(os.environ.get("R36SH_PORT", "4444"))
 
 
 def call(cmd: str, limit: float = 60.0) -> str:
@@ -84,8 +92,39 @@ def put(local: str, remote: str) -> str:
     return call(f"mv '{tmp}' '{remote}' && chmod +x '{remote}' 2>/dev/null; ls -l '{remote}'")
 
 
+OD = "/storage/roms/ports/opendeck"
+
+
+def install_remote(lan_host: str, dial_port: int) -> None:
+    """The network shell on a fresh handheld, over the USB Link cable."""
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.normpath(os.path.join(here, "..", ".."))
+    kmod = os.path.join(root, "target", "r36-kmod", "out")
+    print(call(f"mkdir -p /storage/opendeck-kmod /storage/.config/system.d {OD}; uname -r"))
+    for m in ("usbnet", "ax88179_178a", "cdc_ether", "cdc_ncm"):
+        ko = os.path.join(kmod, m + ".ko")
+        if os.path.exists(ko):
+            print(put(ko, f"/storage/opendeck-kmod/{m}.ko"))
+        else:
+            print(f"no {ko} (deploy/r36/PLATFORM.md: building kernel modules); RTL8152/8153 adapters work without")
+    print(put(os.path.join(here, "remote.sh"), f"{OD}/remote.sh"))
+    print(put(os.path.join(here, "opendeck-remote.service"), "/storage/.config/system.d/opendeck-remote.service"))
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in (("dial-hosts.txt", lan_host + "\n"), ("dial-port", f"{dial_port}\n")):
+            f = os.path.join(d, name)
+            open(f, "w").write(text)
+            print(put(f, f"{OD}/{name}"))
+    print(call("systemctl daemon-reload && systemctl enable opendeck-remote && systemctl restart opendeck-remote; "
+               "systemctl is-active opendeck-remote"))
+    print(f"done: with the adapter in, reboot it, then R36SH_HOST={lan_host} R36SH_PORT={dial_port} deploy/r36/r36sh.py")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 4 and sys.argv[1] == "--put":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--install-remote":
+        port = int(sys.argv[sys.argv.index("--dial-port") + 1]) if "--dial-port" in sys.argv else 4444
+        install_remote(sys.argv[2], port)
+    elif len(sys.argv) >= 4 and sys.argv[1] == "--put":
         print(put(sys.argv[2], sys.argv[3]))
     else:
         print(call(" ".join(sys.argv[1:]) or "id"))
