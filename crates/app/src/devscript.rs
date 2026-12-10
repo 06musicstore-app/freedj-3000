@@ -30,6 +30,9 @@
 //! | `layer` | dual deck (`--deck-b`): flip the screen to the other layer (the TAB key); the script moves with it |
 //! | `quit` | exit the process (status 0) |
 //!
+//! `OPENDECK_SCRIPT_EPOCH=<unix seconds>` counts the times from that moment
+//! instead of from the start, so several OpenDecks act together.
+//!
 //! The button actions use the emulator's names on purpose: one scenario
 //! drives freedj and the emulated unit alike (`tools/cdj_parity.py`).
 
@@ -132,6 +135,12 @@ pub fn parse(src: &str) -> Result<Vec<(f64, Action)>, String> {
     Ok(out)
 }
 
+/// Move a script's times `since` seconds earlier: its clock started that
+/// long before this process did. Actions already due run at once, in order.
+pub fn shift(v: &mut [(f64, Action)], since: f64) {
+    for (t, _) in v.iter_mut() { *t -= since; }
+}
+
 /// The script plus the jog deltas still to feed, one per frame.
 #[derive(Default)]
 pub struct Script {
@@ -143,7 +152,20 @@ impl Script {
     pub fn from_env() -> Option<Self> {
         let src = std::env::var("OPENDECK_SCRIPT").ok()?;
         match parse(&src) {
-            Ok(v) => { log::info!("script: {} actions", v.len()); Some(Self { pending: v.into(), jog: None }) }
+            Ok(mut v) => {
+                // OPENDECK_SCRIPT_EPOCH=<unix seconds>: count the script's
+                // times from that moment, not from this start, so decks in
+                // separate processes act in the same frame (two pressing
+                // PLAY together: tools/deckbench/pair.py).
+                if let Some(epoch) = std::env::var("OPENDECK_SCRIPT_EPOCH").ok().and_then(|e| e.trim().parse::<f64>().ok()) {
+                    let now = opendeck_types::time::SystemTime::now().duration_since(opendeck_types::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64()).unwrap_or(epoch);
+                    shift(&mut v, now - epoch);
+                    log::info!("script: times from {epoch} ({:+.3} s from now)", epoch - now);
+                }
+                log::info!("script: {} actions", v.len());
+                Some(Self { pending: v.into(), jog: None })
+            }
             Err(e) => { log::error!("OPENDECK_SCRIPT: {e}"); None }
         }
     }
@@ -173,6 +195,17 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_epoch_moves_the_times_by_how_long_ago_it_was() {
+        let mut v = parse("3:play; 10:sync").unwrap();
+        shift(&mut v, 4.0);
+        let mut s = Script { pending: v.into(), jog: None };
+        // 3 s after the epoch was 1 s before this start: due at once.
+        assert_eq!(s.step(0.0).0, vec![Action::Play]);
+        assert!(s.step(5.9).0.is_empty());
+        assert_eq!(s.step(6.0).0, vec![Action::Sync(true)]);
+    }
 
     #[test]
     fn parses_and_sorts() {

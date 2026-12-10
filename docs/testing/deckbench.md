@@ -49,6 +49,45 @@ binds every address and the bench's decks would hold the port first.
 Run it before and after any Link change; it is loopback-only, and takes
 MASTER, which never belongs on a network with real decks.
 
+## Two OpenDecks: `pair.py`
+
+```sh
+make link-pair-suite                             # build, then every check
+tools/deckbench/pair.py --only together          # one of them
+```
+
+The suite above tests OpenDeck against simulated CDJs; this one tests two
+OpenDecks against each other (an iPad and a Mac on one network). Each is
+its own device on the loopback with `OPENDECK_LINK_ADDR=127.0.0.N` (A at
+.11 as player 1, B at .12 as player 2): it binds the Link ports at that
+address, and at 127.255.255.255 for broadcasts, and sends from it, so a
+status or a master handoff unicast to one reaches that one. (Two on plain
+`lo` both sit at 127.0.0.1 and never see each other as master.) A
+Deckbench deck, player 5, on and never playing, is the observer: the
+checks read the status both send it. Decks boot paused
+(`OPENDECK_AUTOPLAY=0`), play into a null sink, and run in a process group
+each, killed between scenarios.
+
+| Check | Passes when |
+|---|---|
+| `together` | both press PLAY in the same frame (`OPENDECK_SCRIPT_EPOCH`: one script clock for both), SYNC on, B 4 % slower, hearing Link 150 ms late as over Wi-Fi (`OPENDECK_LINK_LATENCY_MS`). Both take master; from 6 s after PLAY exactly one is, and the other plays at its tempo. Fails without 3fef481: both stay master, B at its own 4 % slower |
+| `synced` | A plays first and takes master on its own; B, SYNC on, plays at A's tempo |
+| `handoff` | MASTER on B: B is master, A lets go; B +3 %: A follows |
+| `handback` | MASTER on A: A is master again; A −3 %: B follows |
+| `leave` | A (the master) quits: B takes master and plays on |
+| `rejoin` | A comes back (a new process, as an iPad back from the background), playing, SYNC on: B stays the only master, A follows |
+
+A deck takes 4–9 s to decode and claim its number, so a deck that has to
+come second starts only once the first is on Link, and each check is timed
+from when its deck appeared.
+
+`OPENDECK_LINK_ADDR` takes only a 127.x address, and
+`OPENDECK_LINK_LATENCY_MS` works only with it: these runs take MASTER and
+must never reach real decks.
+
+Not covered yet: the pitch fader (the script has only the ± buttons), and
+the XDJ in the mix (Dan's rig).
+
 ## By hand
 
 ```sh
@@ -63,4 +102,5 @@ strip, beats and loop.
 
 - OpenDeck's listeners use `SO_REUSEPORT`, so unicast packets to Deckbench
   (CDJ-3000 Absolute Position) can land on OpenDeck's own socket instead.
+  With `OPENDECK_LINK_ADDR` they don't.
 - Never run a master-taking OpenDeck on the real LAN; the loopback is fine.

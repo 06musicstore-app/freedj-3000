@@ -1,6 +1,6 @@
 //! A native OS's network: if-addrs, socket2, mdns-sd.
 
-use crate::{any_v4, Found, Iface};
+use crate::{Found, Iface};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{IpAddr, UdpSocket};
 
@@ -34,12 +34,16 @@ pub fn mac(iface: &str) -> Option<[u8; 6]> {
 }
 
 pub fn bind_shared_udp(port: u16) -> std::io::Result<UdpSocket> {
+    bind_shared_udp_at(std::net::Ipv4Addr::UNSPECIFIED, port)
+}
+
+pub fn bind_shared_udp_at(ip: std::net::Ipv4Addr, port: u16) -> std::io::Result<UdpSocket> {
     let raw = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     raw.set_reuse_address(true).ok();
     #[cfg(unix)]
     raw.set_reuse_port(true).ok();
     raw.set_broadcast(true).ok();
-    raw.bind(&any_v4(port).into())?;
+    raw.bind(&std::net::SocketAddr::from((ip, port)).into())?;
     Ok(raw.into())
 }
 

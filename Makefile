@@ -53,7 +53,7 @@ ios_app        = $(shell cd ios && xcodebuild -project freedj.xcodeproj -scheme 
                    | awk '/ BUILT_PRODUCTS_DIR =/{print $$3}')/freedj.app
 
 .DEFAULT_GOAL := help
-.PHONY: deckbench mini7 help build debug web web-serve tidy relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
+.PHONY: deckbench link-pair-suite mini7 help build debug web web-serve tidy relink plugin reaper-demo reaper-mixer reaper-mixer-check reaper-routine ios ios-device ios-sim run chrome dev two-deck link-pair beat virtual-cdj shot shots-appstore check fmt clippy test perf cad clean reference distclean
 
 ## ── Build ──────────────────────────────────────────────────────────────────
 
@@ -204,6 +204,10 @@ test-shift-grid: debug ## End-to-end SYNC/SHIFT GRID test against cdj3k-emu on t
 deckbench: ## Pro DJ Link suite on Deckbench (loopback): SYNC, track info, waveform, MASTER, loop beats
 	$(CARGO) build --release -p opendeck-app
 	python3 tools/deckbench/suite.py
+
+link-pair-suite: ## Two OpenDecks on Link with each other (loopback): AUTO master clash, handoff, a master leaving and coming back
+	$(CARGO) build --release -p opendeck-app
+	python3 tools/deckbench/pair.py
 
 check: ## Type-check the whole workspace
 	$(CARGO) check --workspace

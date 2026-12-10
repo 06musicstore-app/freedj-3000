@@ -42,6 +42,10 @@ pub fn mac(iface: &str) -> Option<[u8; 6]> { imp::mac(iface) }
 /// address and port, broadcast on.
 pub fn bind_shared_udp(port: u16) -> std::io::Result<UdpSocket> { imp::bind_shared_udp(port) }
 
+/// [`bind_shared_udp`] at one address (`127.0.0.N` for a test device on the
+/// loopback, `127.255.255.255` for that device's broadcasts).
+pub fn bind_shared_udp_at(ip: std::net::Ipv4Addr, port: u16) -> std::io::Result<UdpSocket> { imp::bind_shared_udp_at(ip, port) }
+
 /// Let `sock` send datagrams of up to `bytes`. macOS refuses a UDP send
 /// bigger than the socket's send buffer, 9 KiB by default, so an NFS
 /// server there could not answer a player's 32 KiB READ; Linux's default

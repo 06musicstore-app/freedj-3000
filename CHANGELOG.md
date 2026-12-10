@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - **BROWSE remembers the folder you left it in**, not the one you last loaded from: going into a folder is saved at once, so it survives a restart, and an app the OS kills (iOS) without loading anything.
 
 ### Added
+- **Two OpenDecks tested against each other** (`make link-pair-suite`, `tools/deckbench/pair.py`): starting together over a laggy link, MASTER handed both ways with the pitch followed, the master leaving, and a deck coming back. `OPENDECK_LINK_ADDR=127.0.0.N` gives each OpenDeck its own loopback address (only 127.x is taken), `OPENDECK_SCRIPT_EPOCH` gives several one script clock, and `OPENDECK_LINK_LATENCY_MS` delays what a loopback deck hears, as Wi-Fi does.
 - R36: `r36sh.py --install-remote` sets up a handheld's network shell in one step, and each handheld can dial its own port (`--dial-port`, `R36SH_PORT`) so two on one network don't take each other's commands.
 
 ## [0.3.43] — 2026-12-08

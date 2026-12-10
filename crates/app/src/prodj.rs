@@ -621,11 +621,49 @@ pub fn beat_is_twin(last: &mut HashMap<u8, Instant>, player: u8, now: Instant) -
 fn bind_shared(port: u16) -> Option<UdpSocket> {
     // Shared with other ProDJ Link tools (prolink_virtual_cdj, dysentery, a
     // second freedj instance): see opendeck_net::bind_shared_udp.
-    let sock = opendeck_net::bind_shared_udp(port)
+    let bound = match link_addr() {
+        Some(a) => opendeck_net::bind_shared_udp_at(a, port),
+        None => opendeck_net::bind_shared_udp(port),
+    };
+    let sock = bound
         .map_err(|e| log::warn!("ProDJ Link: cannot bind port {port}: {e}"))
         .ok()?;
     sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
     Some(sock)
+}
+
+/// `OPENDECK_LINK_ADDR=127.0.0.N`: this OpenDeck is its own device on the
+/// loopback, at that address, so several run on one machine and talk Link
+/// to each other as separate players would (the two-OpenDeck tests,
+/// `tools/deckbench/pair.py`). Each binds the Link ports at its address,
+/// so a unicast (a status, a master handoff) reaches the one it is meant
+/// for, and also at 127.255.255.255 for the broadcasts. Loopback only, so
+/// such a test never reaches the decks on the LAN; any other address is
+/// refused.
+pub fn link_addr() -> Option<Ipv4Addr> {
+    static ADDR: std::sync::OnceLock<Option<Ipv4Addr>> = std::sync::OnceLock::new();
+    *ADDR.get_or_init(|| {
+        let v = std::env::var("OPENDECK_LINK_ADDR").ok().filter(|v| !v.is_empty())?;
+        match parse_link_addr(&v) {
+            Some(a) => { log::info!("ProDJ Link: own loopback address {a}"); Some(a) }
+            None => { log::error!("ProDJ Link: OPENDECK_LINK_ADDR={v} is not a 127.x address; ignored"); None }
+        }
+    })
+}
+
+/// A test address must be on the loopback: never a LAN address.
+fn parse_link_addr(v: &str) -> Option<Ipv4Addr> {
+    v.trim().parse::<Ipv4Addr>().ok().filter(|a| a.is_loopback() && *a != LOOPBACK_BCAST)
+}
+
+const LOOPBACK_BCAST: Ipv4Addr = Ipv4Addr::new(127, 255, 255, 255);
+
+/// A socket to send Link from: at our own loopback address when there is
+/// one (so peers see where it came from), else any.
+fn send_socket() -> std::io::Result<UdpSocket> {
+    let s = UdpSocket::bind(SocketAddr::from((link_addr().unwrap_or(Ipv4Addr::UNSPECIFIED), 0)))?;
+    let _ = s.set_broadcast(true);
+    Ok(s)
 }
 
 /// An IPv4 address is link-local (APIPA) when it is in 169.254.0.0/16.  That
@@ -670,6 +708,7 @@ pub fn media_bind_ip() -> Ipv4Addr { pinned_iface().map(|p| p.1).unwrap_or(Ipv4A
 fn pinned_iface() -> Option<&'static (String, Ipv4Addr, Ipv4Addr)> {
     static PIN: std::sync::OnceLock<Option<(String, Ipv4Addr, Ipv4Addr)>> = std::sync::OnceLock::new();
     PIN.get_or_init(|| {
+        if let Some(a) = link_addr() { return Some(("lo".into(), a, Ipv4Addr::new(255, 0, 0, 0))); }
         let name = std::env::var("OPENDECK_LINK_IFACE").ok().filter(|n| !n.is_empty())?;
         let found = opendeck_net::interfaces().into_iter().find(|i| i.name == name).map(|i| (i.ip, i.netmask));
         match found {
@@ -713,7 +752,8 @@ fn broadcast_for(ip: Ipv4Addr, mask: Ipv4Addr, reported: Option<Ipv4Addr>) -> Op
 /// OpenDeck, Deckbench's decks on 127.0.0.N).  Sending them to 127.0.0.1
 /// reached only one socket bound to the port.
 fn loopback_link() -> (Ipv4Addr, Ipv4Addr, [u8; 6], String) {
-    (Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 255, 255, 255), [0x02, 0xfd, 0, 0, 0, 1], "lo".into())
+    let ip = link_addr().unwrap_or(Ipv4Addr::LOCALHOST);
+    (ip, LOOPBACK_BCAST, [0x02, 0xfd, 0, 0, 0, ip.octets()[3]], "lo".into())
 }
 
 fn link_interface(peers: &[Ipv4Addr]) -> (Ipv4Addr, Ipv4Addr, [u8; 6], String) {
@@ -821,7 +861,52 @@ fn spawn(name: &str, port: u16, sock: UdpSocket, f: impl FnMut(&[u8], SocketAddr
     listen_loop(name, port, sock, f)
 }
 
-fn listen_loop(name: &str, port: u16, sock: UdpSocket, mut f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
+fn listen_loop(name: &str, port: u16, sock: UdpSocket, f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
+    match link_addr() {
+        Some(_) => listen_two(name, port, sock, f),
+        None => listen_one(name, port, sock, f),
+    }
+}
+
+/// With an own loopback address: the socket at that address has the
+/// unicasts, one at 127.255.255.255 the broadcasts. A thread reads each,
+/// and the handler runs on one thread, in arrival order.
+fn listen_two(name: &str, port: u16, sock: UdpSocket, mut f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
+    let bc = opendeck_net::bind_shared_udp_at(LOOPBACK_BCAST, port)
+        .map_err(|e| log::warn!("ProDJ Link: cannot bind {LOOPBACK_BCAST}:{port}: {e}")).ok();
+    let (tx, rx) = std::sync::mpsc::channel::<(Vec<u8>, SocketAddr, Instant)>();
+    for (i, s) in std::iter::once(sock).chain(bc).enumerate() {
+        let tx = tx.clone();
+        thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+            let mut buf = [0u8; 1500];
+            loop {
+                if let Ok((n, a)) = s.recv_from(&mut buf) {
+                    if tx.send((buf[..n].to_vec(), a, Instant::now())).is_err() { return; }
+                }
+            }
+        }).ok()?;
+    }
+    drop(tx);
+    let latency = loopback_latency();
+    thread::Builder::new().name(name.into()).spawn(move || {
+        for (d, a, at) in rx {
+            if let Some(wait) = (at + latency).checked_duration_since(Instant::now()) { thread::sleep(wait); }
+            if heard_from(a) { f(&d, a) }
+        }
+    }).ok()
+}
+
+/// `OPENDECK_LINK_LATENCY_MS`, with an own loopback address only: hear
+/// every Link packet that much later, as over Wi-Fi (tens to hundreds of
+/// ms), where two decks can each decide something before hearing the
+/// other's. Nothing else reads it.
+fn loopback_latency() -> Duration {
+    let ms = std::env::var("OPENDECK_LINK_LATENCY_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    if ms > 0 { log::info!("ProDJ Link: hearing the loopback {ms} ms late"); }
+    Duration::from_millis(ms.min(2000))
+}
+
+fn listen_one(name: &str, port: u16, sock: UdpSocket, mut f: impl FnMut(&[u8], SocketAddr) + Send + 'static) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name(name.into())
         .spawn(move || {
@@ -1026,8 +1111,7 @@ fn listen_announce(link: Arc<LinkState>) -> Option<thread::JoinHandle<()>> {
     let sock = bind_shared(PORT_ANNOUNCE)?;
     log::info!("ProDJ Link: listening for announces on port {PORT_ANNOUNCE}");
     // Defenses go back to the claimant's port 50000 from a socket of our own.
-    let defend_sock = UdpSocket::bind("0.0.0.0:0").ok();
-    if let Some(d) = &defend_sock { let _ = d.set_broadcast(true); }
+    let defend_sock = send_socket().ok();
     let local_ips = opendeck_net::interfaces().into_iter().map(|i| i.ip).collect();
     let guard = ClaimGuard { defend_port: defend_sock.as_ref().and_then(|d| d.local_addr().ok()).map(|a| a.port()), local_ips, ..Default::default() };
     let mut rx = AnnounceRx { link, guard };
@@ -1098,7 +1182,7 @@ fn listen_beat(
 ) -> Option<thread::JoinHandle<()>> {
     let sock = bind_shared(PORT_BEAT)?;
     log::info!("ProDJ Link: listening for beats on port {PORT_BEAT}");
-    let tx = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let tx = send_socket().ok()?;
     let mut rx = BeatRx { link, beat2_bpm, beat2_anchor, beat2_player, beat2_bib, last_beat_at: HashMap::new() };
     spawn("prodj-rx-50001", PORT_BEAT, sock, move |data, addr| {
         log::debug!("ProDJ rx :50001 {} bytes from {addr} — {:02X?}", data.len(), data);
@@ -1214,7 +1298,7 @@ pub fn answer_media_query(link: &LinkState, data: &[u8]) -> Option<(Vec<u8>, Ipv
 fn listen_status(link: Arc<LinkState>, beat2_player: Arc<AtomicU32>) -> Option<thread::JoinHandle<()>> {
     let sock = bind_shared(PORT_STATUS)?;
     log::info!("ProDJ Link: listening for status on port {PORT_STATUS}");
-    let reply_sock = UdpSocket::bind("0.0.0.0:0").ok();
+    let reply_sock = send_socket().ok();
     let mut rx = StatusRx { link, beat2_player, last: HashMap::new() };
     spawn("prodj-rx-50002", PORT_STATUS, sock, move |data, addr| {
         log::trace!("ProDJ rx :50002 {} bytes from {addr} — {:02X?}", data.len(), data);
@@ -1607,7 +1691,7 @@ pub struct ProDjSender {
 
 impl ProDjSender {
     pub fn start(link: Arc<LinkState>, st: SenderState) -> Option<Self> {
-        let mut sock = UdpSocket::bind("0.0.0.0:0")
+        let mut sock = send_socket()
             .map_err(|e| log::warn!("ProDJ Link: sender socket failed: {e}"))
             .ok()?;
         if let Err(e) = sock.set_broadcast(true) {
@@ -1837,8 +1921,7 @@ impl ProDjSender {
                                 // open a new one.
                                 send_failures += 1;
                                 if send_failures >= 3 {
-                                    if let Ok(s) = UdpSocket::bind("0.0.0.0:0") {
-                                        let _ = s.set_broadcast(true);
+                                    if let Ok(s) = send_socket() {
                                         sock = s;
                                         if let Ok(mut o) = link.own_src.lock() { *o = Some((ip, sock.local_addr().map(|a| a.port()).unwrap_or(0))); }
                                         send_failures = 0;
@@ -3115,6 +3198,17 @@ mod sender_tests {
     /// Two decks start playing together and both take master on their own:
     /// the higher player number gives way after a second, the lower keeps
     /// it.  Before, both stayed master and SYNC followed neither.
+    #[test]
+    fn a_test_link_address_must_be_on_the_loopback() {
+        assert_eq!(parse_link_addr("127.0.0.11"), Some(Ipv4Addr::new(127, 0, 0, 11)));
+        assert_eq!(parse_link_addr(" 127.1.2.3 "), Some(Ipv4Addr::new(127, 1, 2, 3)));
+        // Never a LAN address: these decks take master.
+        assert_eq!(parse_link_addr("192.168.68.64"), None);
+        assert_eq!(parse_link_addr("0.0.0.0"), None);
+        assert_eq!(parse_link_addr("127.255.255.255"), None);
+        assert_eq!(parse_link_addr("lo"), None);
+    }
+
     #[test]
     fn two_auto_masters_settle_on_one() {
         let t0 = Instant::now();

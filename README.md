@@ -558,7 +558,9 @@ see [design/dual-deck.md](docs/design/dual-deck.md).
 
 `OPENDECK_LINK_IFACE=<iface>` pins Link to one network interface, for example
 a private bridge to an emulated deck, or `lo` to share the machine with
-[Deckbench](docs/testing/deckbench.md).
+[Deckbench](docs/testing/deckbench.md). `OPENDECK_LINK_ADDR=127.0.0.N` makes
+an OpenDeck its own device on the loopback, so several on one machine reach
+each other as separate players (`make link-pair-suite`).
 
 **Media from other players.** The LINK rows in SOURCE list every peer's media
 slots the way a player does ("3 USB: OPENDECK", players and a rekordbox laptop

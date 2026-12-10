@@ -14,6 +14,8 @@ pub fn mac(_iface: &str) -> Option<[u8; 6]> { None }
 
 pub fn bind_shared_udp(_port: u16) -> std::io::Result<UdpSocket> { Err(unsupported()) }
 
+pub fn bind_shared_udp_at(_ip: std::net::Ipv4Addr, _port: u16) -> std::io::Result<UdpSocket> { Err(unsupported()) }
+
 pub fn set_send_buffer(_sock: &UdpSocket, _bytes: usize) -> std::io::Result<()> { Ok(()) }
 
 pub fn mdns_browse(_service: &str, _found: impl FnMut(Found)) {}
