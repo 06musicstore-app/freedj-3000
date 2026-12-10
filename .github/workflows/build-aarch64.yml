@@ -1,0 +1,41 @@
+name: aarch64 (Pi 4/5) build
+
+# The release pipeline builds inside a container (`deploy/pi/cross/build.sh`),
+# which needs Docker — not available on every machine this project is edited
+# on. This workflow runs the same script on a runner and hands back the
+# stripped binary, so a change can be tried on a real Pi without a local
+# container runtime.
+on:
+  workflow_dispatch:
+  push:
+    branches: [cdj400-hid]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free a little disk (the image plus a release build is large)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc 2>/dev/null || true
+          df -h /
+
+      - name: Cross-compile aarch64
+        run: |
+          mkdir -p ~/.cargo/registry ~/.cargo/git
+          OPENDECK_VERSION="0.3.43+cdj400hid" bash deploy/pi/cross/build.sh aarch64
+
+      - name: Show the binary and the glibc floor
+        run: |
+          ls -la target/aarch64-unknown-linux-gnu/release/opendeck*
+          file target/aarch64-unknown-linux-gnu/release/opendeck-stripped || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opendeck-aarch64-cdj400hid
+          path: |
+            target/aarch64-unknown-linux-gnu/release/opendeck
+            target/aarch64-unknown-linux-gnu/release/opendeck-stripped
+          if-no-files-found: error

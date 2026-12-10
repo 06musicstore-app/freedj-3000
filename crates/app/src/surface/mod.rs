@@ -13,6 +13,8 @@
 //! `--controllers PATH`, is merged over them by surface name.
 //! Reference: docs/hardware/control-surfaces.md.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cdj400hid;
 pub mod config;
 pub mod i2c;
 pub mod lanhid;
@@ -146,6 +148,10 @@ pub fn default_path() -> PathBuf { crate::taglist::app_data_dir().join("controll
 pub fn start(file: SurfaceFile, deck: Deck, tx: Sender<Event>, ind: Arc<Indicators>) {
     // A CDJ/XDJ in CONTROL MODE over HID-via-LINK, if OPENDECK_CDJ_HID is set.
     lanhid::spawn_from_env(tx.clone(), Arc::clone(&ind));
+    // A CDJ-400 (or a sibling) on the Pi's own USB port, if
+    // OPENDECK_CDJ400_HID names it: plain vendor HID, no handshake.
+    #[cfg(not(target_arch = "wasm32"))]
+    cdj400hid::spawn_from_env(tx.clone(), Arc::clone(&ind));
     // The CDJ-3000's own panel over its sub-CPU SPI device, if OPENDECK_SUBUCOM is set.
     subucom::spawn_from_env(tx.clone(), Arc::clone(&ind));
     // The XDJ-1000MK2's own panel, if OPENDECK_XDJPANEL is set.

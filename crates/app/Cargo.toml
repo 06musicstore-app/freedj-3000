@@ -91,6 +91,9 @@ opendeck-aes67    = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 midir             = { workspace = true }
+# A CDJ-400 plugged into the host's own USB port: vendor HID, no handshake
+# (surface/cdj400hid.rs, OPENDECK_CDJ400_HID=auto|/dev/hidrawN).
+hidapi            = { version = "2", default-features = false }
 
 # The XDJ-1000MK2's panel through an fx2 logic analyser running
 # tools/panel-bus/fx2/bridge.c (surface/xdjpanel.rs, OPENDECK_XDJPANEL=fx2):

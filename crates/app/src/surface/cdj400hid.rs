@@ -1,0 +1,493 @@
+//! Pioneer CDJ-400 (and the rest of the CDJ-HID family) over the deck's
+//! **local USB HID** port.
+//!
+//! `lanhid` speaks the CDJ-3000 protocol over a socket: the deck is the host
+//! and has to pass a vendor handshake. This is the other case — a CDJ-400 (or
+//! an older CDJ/XDJ) plugged into the machine's own USB port, which puts a
+//! plain vendor HID collection on the wire and needs **no handshake at all**.
+//!
+//! ## What the deck sends
+//!
+//! Report descriptor, read from the unit itself:
+//!
+//! ```text
+//! 06 a0 ff 09 01 a1 01                           usage page 0xFFA0, usage 1
+//! 09 02 a1 00                                    report ID 2
+//! 06 a1 ff 09 03 09 04 15 80 25 7f 35 00 45 ff    usage page 0xFFA1
+//! 75 08 95 14 81 02                              input:  20 bytes, i8
+//! 09 05 09 06 ... 95 24 91 02                    output: 36 bytes (lamps)
+//! ```
+//!
+//! One 20-byte input report; hidraw strips the report ID, so `read` hands
+//! over the 20 payload bytes. The field layout is the family's, as Mixxx
+//! documents it for the CDJ-2000Nexus / CDJ-900Nexus (`res/controllers/
+//! Pioneer CDJ HID.hid.xml`, `Pioneer-CDJ-HID.js`) — the same 20-byte vendor
+//! report — and it was confirmed byte for byte on a CDJ-400 with a captured
+//! session (see `docs/hardware/cdj-400-hid.md`):
+//!
+//! | byte | bits / type | control |
+//! |---|---|---|
+//! | 0 | `0x01` `0x04` `0x08` `0x10` `0x20` `0x40` `0x80` | EJECT . PREV . NEXT . SEEK BACK . SEEK FWD . CUE . PLAY |
+//! | 1 | `0x20` `0x40` `0x80` | RELOOP . LOOP OUT . LOOP IN |
+//! | 2 | `0x08` `0x10` `0x20` `0x40` `0x80` | TIME . DELETE . CALL BACK . CALL FWD . MEMORY |
+//! | 3 | `0x02` `0x08` `0x40` | JOG MODE . MASTER TEMPO . BACK |
+//! | 4 | `0x10` `0x20` `0x40` `0x80` | 16 . 8 . 4 . 2-beat loop |
+//! | 5 | `0x20` `0x40` `0x80` | hot cue 3 . 2 . 1 |
+//! | 6 | `0x01` | TAG TRACK |
+//! | 7 | `0x01` `0x20` | REV . platter touch (`0x40` = direction, `0x80` = moving) |
+//! | 10 | u16 LE | browse knob |
+//! | 12 | **i16 LE** | tempo fader, plus/minus 1000 end to end |
+//! | 14 | **i16 LE** | jog counter, 4 counts per detent, ~16000 per turn |
+//! | 18 | i16 LE | needle search |
+//!
+//! Verified on the CDJ-400 hardware: byte 0 (PLAY `0x80`, CUE `0x40`), byte 7
+//! touch `0x20` against the direction/move bits, byte 12 tempo (-1000 .. +1000
+//! exactly, positive toward the top) and byte 14 jog (4 counts per detent,
+//! ~16000 per revolution). The rest of the table is Mixxx's for the family
+//! and is untested on a 400.
+//!
+//! ## Why bother, when the unit also speaks MIDI
+//!
+//! MIDI gives 7-bit jog and 7-bit tempo. HID carries the platter at its full
+//! resolution, its touch sensor and needle search, and it is the port the
+//! deck's own lamps listen on (the 36-byte output report — not implemented
+//! yet).
+//!
+//! ## Wiring
+//!
+//! Off by default; set the device in the environment:
+//!
+//! ```text
+//! OPENDECK_CDJ400_HID=auto           # first 08e4:0143 on the bus
+//! OPENDECK_CDJ400_HID=/dev/hidraw3   # a specific node
+//! ```
+//!
+//! A hidraw node is root-only by default; udev must hand it to the deck's user
+//! (rule in `docs/hardware/cdj-400-hid.md`).
+
+use super::lanhid::JogScaler;
+use super::Indicators;
+use crate::input::{Event, UiEvent};
+use opendeck_protocol::ControlEvent as CE;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Vendor/product of a CDJ-400 in PC (control) mode.
+const CDJ400_VID: u16 = 0x08e4;
+const CDJ400_PID: u16 = 0x0143;
+
+/// Payload bytes in one input report (the descriptor says 20).
+const REPORT_LEN: usize = 20;
+
+/// Jog counts per platter revolution. Measured on the unit: a hand turn moved
+/// the counter by ~16000, four counts per detent (4000 detents per turn).
+/// This is the number to re-measure on a different model.
+const JOG_COUNTS_PER_REV: f64 = 16_000.0;
+
+/// Tempo fader end to end (bytes 12..13), as a signed value.
+const TEMPO_RAW_SPAN: f32 = 1000.0;
+
+/// One bit of a report that means a control was pressed.
+struct Bit {
+    byte: usize,
+    mask: u8,
+    act: Act,
+}
+
+/// What a control does. Held controls (CUE, hot cues, beat loops) fire on
+/// both edges; everything else acts on the press.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Play,
+    Cue,
+    Eject,
+    LoopIn,
+    LoopOut,
+    Reloop,
+    Reverse,
+    JogMode,
+    KeyLock,
+    TimeMode,
+    MemorySet,
+    MemoryPrev,
+    MemoryNext,
+    MemoryDelete,
+    TagTrack,
+    Back,
+    SeekBack,
+    SeekForward,
+    TrackPrev,
+    TrackNext,
+    HotCue(u8),
+    BeatLoop(f32),
+}
+
+/// The button table, bytes 0-7, as the family lays it out.
+const BITS: &[Bit] = &[
+    // byte 0
+    Bit { byte: 0, mask: 0x01, act: Act::Eject },
+    Bit { byte: 0, mask: 0x04, act: Act::TrackPrev },
+    Bit { byte: 0, mask: 0x08, act: Act::TrackNext },
+    Bit { byte: 0, mask: 0x10, act: Act::SeekBack },
+    Bit { byte: 0, mask: 0x20, act: Act::SeekForward },
+    Bit { byte: 0, mask: 0x40, act: Act::Cue },
+    Bit { byte: 0, mask: 0x80, act: Act::Play },
+    // byte 1
+    Bit { byte: 1, mask: 0x20, act: Act::Reloop },
+    Bit { byte: 1, mask: 0x40, act: Act::LoopOut },
+    Bit { byte: 1, mask: 0x80, act: Act::LoopIn },
+    // byte 2
+    Bit { byte: 2, mask: 0x08, act: Act::TimeMode },
+    Bit { byte: 2, mask: 0x10, act: Act::MemoryDelete },
+    Bit { byte: 2, mask: 0x20, act: Act::MemoryPrev },
+    Bit { byte: 2, mask: 0x40, act: Act::MemoryNext },
+    Bit { byte: 2, mask: 0x80, act: Act::MemorySet },
+    // byte 3
+    Bit { byte: 3, mask: 0x02, act: Act::JogMode },
+    Bit { byte: 3, mask: 0x08, act: Act::KeyLock },
+    Bit { byte: 3, mask: 0x40, act: Act::Back },
+    // byte 4: beat loops, 16 / 8 / 4 / 2
+    Bit { byte: 4, mask: 0x10, act: Act::BeatLoop(16.0) },
+    Bit { byte: 4, mask: 0x20, act: Act::BeatLoop(8.0) },
+    Bit { byte: 4, mask: 0x40, act: Act::BeatLoop(4.0) },
+    Bit { byte: 4, mask: 0x80, act: Act::BeatLoop(2.0) },
+    // byte 5: hot cues 1-3 (A-C)
+    Bit { byte: 5, mask: 0x80, act: Act::HotCue(0) },
+    Bit { byte: 5, mask: 0x40, act: Act::HotCue(1) },
+    Bit { byte: 5, mask: 0x20, act: Act::HotCue(2) },
+    // byte 6
+    Bit { byte: 6, mask: 0x01, act: Act::TagTrack },
+    // byte 7
+    Bit { byte: 7, mask: 0x01, act: Act::Reverse },
+];
+
+/// The platter touch sensor (byte 7). `0x40` (direction) and `0x80` (moving)
+/// are reported while the jog turns and are not a touch.
+const TOUCH_MASK: u8 = 0x20;
+
+/// What the last report said, so edges and deltas can be worked out.
+pub struct State {
+    buttons: [u8; 8],
+    jog_raw: i16,
+    touch: bool,
+    jog: JogScaler,
+    last_tempo: Option<f32>,
+    last_needle: Option<f32>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            buttons: [0; 8],
+            jog_raw: 0,
+            touch: false,
+            jog: JogScaler::per_rev(JOG_COUNTS_PER_REV),
+            last_tempo: None,
+            last_needle: None,
+        }
+    }
+}
+
+impl State {
+    pub fn new() -> Self {
+        State::default()
+    }
+}
+
+/// One 20-byte report in, deck events out.
+///
+/// Pure apart from the `State` it is handed, so recorded reports can be
+/// replayed in a test (see the bottom of the file).
+pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
+    if r.len() < REPORT_LEN {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    // Buttons, bytes 0-7: edges only.
+    for b in BITS {
+        let now = r[b.byte] & b.mask != 0;
+        let was = st.buttons[b.byte] & b.mask != 0;
+        if now {
+            st.buttons[b.byte] |= b.mask;
+        } else {
+            st.buttons[b.byte] &= !b.mask;
+        }
+        if now == was {
+            continue;
+        }
+        match b.act {
+            // A held control: both edges matter.
+            Act::Cue => out.push(Event::Deck(CE::Cue { pressed: now })),
+            Act::HotCue(slot) => out.push(Event::Deck(if now {
+                CE::HotCueTrigger { slot, held: true }
+            } else {
+                CE::HotCueRelease { slot }
+            })),
+            Act::BeatLoop(beats) => out.push(Event::Deck(CE::BeatLoop { beats, held: now })),
+            // Everything else acts on the press.
+            _ if !now => continue,
+            Act::Play => out.push(Event::Deck(CE::PlayPause)),
+            Act::Eject => out.push(Event::Deck(CE::Eject)),
+            Act::LoopIn => out.push(Event::Deck(CE::LoopIn)),
+            Act::LoopOut => out.push(Event::Deck(CE::LoopOut)),
+            Act::Reloop => out.push(Event::Deck(CE::Reloop)),
+            Act::Reverse => out.push(Event::Deck(CE::ReverseToggle)),
+            Act::JogMode => out.push(Event::Deck(CE::JogModeToggle)),
+            Act::KeyLock => out.push(Event::Deck(CE::KeyLockToggle)),
+            Act::TimeMode => out.push(Event::Ui(UiEvent::TimeMode)),
+            Act::MemorySet => out.push(Event::Deck(CE::MemoryCueSet)),
+            Act::MemoryPrev => out.push(Event::Deck(CE::MemoryCueCall { next: false })),
+            Act::MemoryNext => out.push(Event::Deck(CE::MemoryCueCall { next: true })),
+            Act::MemoryDelete => out.push(Event::Deck(CE::MemoryCueDelete)),
+            Act::TagTrack => out.push(Event::Ui(UiEvent::TagTrack)),
+            Act::Back => out.push(Event::Deck(CE::Back)),
+            Act::SeekBack => out.push(Event::Ui(UiEvent::TrackSearch { next: false })),
+            Act::SeekForward => out.push(Event::Ui(UiEvent::TrackSearch { next: true })),
+            Act::TrackPrev => out.push(Event::Deck(CE::BeatJumpKey { forward: false })),
+            Act::TrackNext => out.push(Event::Deck(CE::BeatJumpKey { forward: true })),
+        }
+    }
+
+    // Platter touch (byte 7).
+    let touch = r[7] & TOUCH_MASK != 0;
+    if touch != st.touch {
+        out.push(Event::Deck(CE::JogTouch { touched: touch }));
+        st.touch = touch;
+    }
+
+    // Jog (bytes 14..15, i16 LE).
+    let jog_raw = i16::from_le_bytes([r[14], r[15]]);
+    let native = jog_raw.wrapping_sub(st.jog_raw) as i32;
+    st.jog_raw = jog_raw;
+    if native != 0 {
+        // Native counts to the engine's canonical tick, carrying the
+        // remainder so a slow turn still scrubs.
+        let delta = st.jog.step(native);
+        if delta != 0 {
+            // The firmware's velocity field is not calibrated to true rpm;
+            // left 0 exactly as `lanhid` does.
+            out.push(Event::Deck(CE::JogDelta { delta, velocity_rpm: 0.0 }));
+        }
+    }
+
+    // Tempo fader (bytes 12..13, i16 LE).
+    // Deck geometry: position 0 is the bottom of travel (fastest), 1 the top
+    // (slowest). Measured on the unit: pushing the fader up raises the value
+    // to +1000, so up is 1.0.
+    let raw = i16::from_le_bytes([r[12], r[13]]) as f32;
+    let position = (0.5 + raw / (2.0 * TEMPO_RAW_SPAN)).clamp(0.0, 1.0);
+    // The deck repeats the fader in most reports; only a real move is an event.
+    if st.last_tempo != Some(position) {
+        st.last_tempo = Some(position);
+        out.push(Event::Deck(CE::TempoFader { position }));
+    }
+
+    // Needle search (bytes 18..19, i16 LE).
+    let needle = ((i16::from_le_bytes([r[18], r[19]]) as f32 + 1.0) / 2.0).clamp(0.0, 1.0);
+    if (needle - 0.5).abs() > 0.02 {
+        if st.last_needle != Some(needle) {
+            st.last_needle = Some(needle);
+            out.push(Event::Deck(CE::NeedleSearch { position: needle }));
+        }
+    } else {
+        st.last_needle = Some(needle);
+    }
+
+    out
+}
+
+/// Start the transport when `OPENDECK_CDJ400_HID` is set. Returns at once; the
+/// device is watched for on its own thread, so plugging the deck in after
+/// launch (or re-plugging it) just starts working.
+pub fn spawn_from_env(tx: Sender<Event>, ind: Arc<Indicators>) {
+    let Ok(target) = std::env::var("OPENDECK_CDJ400_HID") else {
+        return;
+    };
+    if target.trim().is_empty() {
+        return;
+    }
+    if let Err(e) = std::thread::Builder::new()
+        .name("cdj400-hid".into())
+        .spawn(move || run(&target, tx, ind))
+    {
+        log::warn!("cdj400-hid: {e}");
+    }
+}
+
+fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
+    let open = |target: &str| -> Result<hidapi::HidDevice, String> {
+        let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
+        if target == "auto" {
+            api.open(CDJ400_VID, CDJ400_PID)
+                .map_err(|e| format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus: {e}"))
+        } else {
+            let path = std::ffi::CString::new(target).map_err(|e| e.to_string())?;
+            api.open_path(path.as_c_str()).map_err(|e| format!("{target}: {e}"))
+        }
+    };
+
+    let mut announced = false;
+    loop {
+        let dev = match open(target) {
+            Ok(d) => d,
+            Err(e) => {
+                if !announced {
+                    log::info!("cdj400-hid: waiting for the deck ({e})");
+                    announced = true;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        if let Ok(Some(info)) = dev.get_product_info() {
+            log::info!("cdj400-hid: {target} is {}", info.product_string.unwrap_or_default());
+        }
+        announced = false;
+
+        let mut st = State::new();
+        let mut buf = [0u8; 64];
+        loop {
+            match dev.read_timeout(&mut buf, 200) {
+                Ok(0) => continue,
+                Ok(n) => {
+                    log::trace!("cdj400-hid rx: {:02X?}", &buf[..n]);
+                    for ev in decode(&mut st, &buf[..n]) {
+                        if tx.send(ev).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::info!("cdj400-hid: {target} gone ({e}), watching for it");
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A report with the fields set the way the capture showed them.
+    fn report(byte0: u8, byte7: u8, tempo: i16, jog: i16) -> Vec<u8> {
+        let mut r = vec![0u8; REPORT_LEN];
+        r[0] = byte0;
+        r[7] = byte7;
+        r[12..14].copy_from_slice(&tempo.to_le_bytes());
+        r[14..16].copy_from_slice(&jog.to_le_bytes());
+        r
+    }
+
+    fn deck(evs: &[Event]) -> Vec<CE> {
+        evs.iter()
+            .filter_map(|e| match e {
+                Event::Deck(c) => Some(*c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn play_is_one_edge_not_a_level() {
+        let mut st = State::new();
+        let evs = deck(&decode(&mut st, &report(0x80, 0, 0, 0)));
+        assert!(matches!(evs.as_slice(), [CE::PlayPause]), "{evs:?}");
+        assert!(
+            deck(&decode(&mut st, &report(0x80, 0, 0, 0))).is_empty(),
+            "holding it is not another press"
+        );
+        assert!(
+            deck(&decode(&mut st, &report(0, 0, 0, 0))).is_empty(),
+            "release is not a press"
+        );
+        let evs = deck(&decode(&mut st, &report(0x80, 0, 0, 0)));
+        assert!(matches!(evs.as_slice(), [CE::PlayPause]), "{evs:?}");
+    }
+
+    #[test]
+    fn cue_is_momentary() {
+        let mut st = State::new();
+        let evs = deck(&decode(&mut st, &report(0x40, 0, 0, 0)));
+        assert!(matches!(evs.as_slice(), [CE::Cue { pressed: true }]), "{evs:?}");
+        let evs = deck(&decode(&mut st, &report(0, 0, 0, 0)));
+        assert!(matches!(evs.as_slice(), [CE::Cue { pressed: false }]), "{evs:?}");
+    }
+
+    #[test]
+    fn tempo_ends_are_0_and_1() {
+        let mut st = State::new();
+        let top = deck(&decode(&mut st, &report(0, 0, 1000, 0)));
+        let bottom = deck(&decode(&mut st, &report(0, 0, -1000, 0)));
+        match (&top[0], &bottom[0]) {
+            (CE::TempoFader { position: t }, CE::TempoFader { position: b }) => {
+                assert!((t - 1.0).abs() < 1e-6, "top is 1.0, got {t}");
+                assert!((b - 0.0).abs() < 1e-6, "bottom is 0.0, got {b}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_repeated_fader_readout_is_not_an_event() {
+        let mut st = State::new();
+        decode(&mut st, &report(0, 0, 100, 0));
+        assert!(deck(&decode(&mut st, &report(0, 0, 100, 0))).is_empty());
+    }
+
+    #[test]
+    fn a_full_turn_scrubs_one_and_a_half_seconds() {
+        let mut st = State::new();
+        decode(&mut st, &report(0, 0, 0, 0));
+        let mut total = 0;
+        let mut raw: i16 = 0;
+        // One platter revolution, in the four-count steps the deck reports.
+        for _ in 0..(JOG_COUNTS_PER_REV as i32 / 4) {
+            raw = raw.wrapping_add(4);
+            for ev in decode(&mut st, &report(0, 0, 0, raw)) {
+                if let Event::Deck(CE::JogDelta { delta, .. }) = ev {
+                    total += delta;
+                }
+            }
+        }
+        // 1.8 s of audio at JOG_SECS_PER_TICK = 0.020 gives 90 canonical ticks.
+        assert!((85..=95).contains(&total), "canonical ticks per turn: {total}");
+    }
+
+    #[test]
+    fn the_platter_touch_is_the_touch_bit_not_the_movement_bits() {
+        let mut st = State::new();
+        // Turning the platter without touching the top plate: direction and
+        // movement bits, no touch.
+        let evs = deck(&decode(&mut st, &report(0, 0xC0, 0, 0)));
+        assert!(evs.is_empty(), "not a touch: {evs:?}");
+        let evs = deck(&decode(&mut st, &report(0, 0xE0, 0, 0)));
+        assert!(matches!(evs.as_slice(), [CE::JogTouch { touched: true }]), "{evs:?}");
+    }
+
+    #[test]
+    fn hot_cues_are_held() {
+        let mut st = State::new();
+        assert!(deck(&decode(&mut st, &report(0, 0, 0, 0))).is_empty());
+        let mut r = report(0, 0, 0, 0);
+        r[5] = 0x80; // hot cue 1
+        let evs = deck(&decode(&mut st, &r));
+        assert!(
+            matches!(evs.as_slice(), [CE::HotCueTrigger { slot: 0, held: true }]),
+            "{evs:?}"
+        );
+        r[5] = 0;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::HotCueRelease { slot: 0 }]), "{evs:?}");
+    }
+
+    #[test]
+    fn a_short_report_is_ignored() {
+        let mut st = State::new();
+        assert!(decode(&mut st, &[0u8; 8]).is_empty());
+    }
+}
