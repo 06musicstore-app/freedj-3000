@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Two decks that started playing together no longer both stay tempo master.** Each took master on its own within the same moment, nothing settled it, and SYNC follows only a deck that isn't master, so neither followed the other's pitch. A deck that took master on its own now gives way after a second to the newer sync counter, or on a tie to the lower player number. A master picked with MASTER or a handoff holds as before.
 - **BROWSE remembers the folder you left it in**, not the one you last loaded from: going into a folder is saved at once, so it survives a restart, and an app the OS kills (iOS) without loading anything.
 
 ### Added

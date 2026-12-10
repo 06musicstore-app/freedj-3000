@@ -84,6 +84,14 @@ pub struct LinkState {
     pub master_beat_seq: AtomicU64,
     /// When we last took master, ms since `epoch` (0 = never).
     pub master_since_ms: AtomicU64,
+    /// We hold master because we were playing alone (AutoMaster), not
+    /// because MASTER was pressed or a handoff named us: such a master gives
+    /// way when another deck keeps claiming it (`settle_master_clash`).
+    pub master_by_auto: AtomicBool,
+    /// Another master seen while we are master, outside a handoff: when it
+    /// was first seen and last seen (ms since `epoch`, 0 = none).
+    pub clash_first_ms: AtomicU64,
+    pub clash_last_ms:  AtomicU64,
     pub epoch:         Instant,
     /// Largest sync counter seen in any peer's status.
     pub largest_sync:  AtomicU32,
@@ -234,6 +242,9 @@ impl LinkState {
             master_bpm: AtomicU32::new(0.0f32.to_bits()),
             master_beat_seq: AtomicU64::new(0),
             master_since_ms: AtomicU64::new(0),
+            master_by_auto: AtomicBool::new(false),
+            clash_first_ms: AtomicU64::new(0),
+            clash_last_ms: AtomicU64::new(0),
             epoch: Instant::now(),
             largest_sync: AtomicU32::new(0),
             our_sync: AtomicU32::new(0),
@@ -323,6 +334,8 @@ impl LinkState {
         self.want_master.store(false, Ordering::Relaxed);
         self.yielded_from.store(0, Ordering::Relaxed);
         self.master_since_ms.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.master_by_auto.store(false, Ordering::Relaxed);
+        self.clash_first_ms.store(0, Ordering::Relaxed);
         log::info!("ProDJ Link: taking master ({why}), sync counter {n}");
     }
 
@@ -1330,12 +1343,48 @@ impl StatusRx {
             // drops its own flag once it sees our status.
             log::debug!("ProDJ Link: player {} still shows master (sync {} vs ours {}); holding — the handoff decides",
                         st.player, st.sync_counter, link.our_sync.load(Ordering::Relaxed));
+            settle_master_clash(link, st.player, st.sync_counter, link.now_ms());
         }
         if !st.master && cur == st.player {
             link.master_player.store(0, Ordering::Relaxed);
             log::info!("ProDJ Link: player {} released master", st.player);
         }
         out
+    }
+}
+
+/// How long two masters must both stand before an AUTO master gives way.
+/// A handoff's overlap (the old master keeps its flag until it sees ours)
+/// lasts one status, 200 ms; and a handoff that names us never gets here.
+const CLASH_SETTLE_MS: u64 = 1000;
+
+/// Another deck claims master while we hold it, and it is not handing to
+/// us.  Two decks that started playing together each took master on their
+/// own (AutoMaster, within the same 200 ms), and with nothing to settle it
+/// both stayed master for good: SYNC follows only a deck that is not
+/// master, so neither followed the other's pitch (Dan, iOS + macOS,
+/// 2026-12-10).  An AUTO master that sees the clash last more than
+/// [`CLASH_SETTLE_MS`] gives way to the newer sync counter, or on a tie to
+/// the lower player number, so exactly one of two AUTO masters stays.  A
+/// master taken by MASTER or a handoff holds, as before: the handoff
+/// decides those.
+fn settle_master_clash(link: &LinkState, peer: u8, peer_sync: u32, now_ms: u64) {
+    let first = link.clash_first_ms.load(Ordering::Relaxed);
+    let last = link.clash_last_ms.load(Ordering::Relaxed);
+    link.clash_last_ms.store(now_ms, Ordering::Relaxed);
+    // A gap of more than a few statuses is a new clash, not the same one.
+    if first == 0 || now_ms.saturating_sub(last) > 600 {
+        link.clash_first_ms.store(now_ms.max(1), Ordering::Relaxed);
+        return;
+    }
+    if now_ms.saturating_sub(first) < CLASH_SETTLE_MS || !link.master_by_auto.load(Ordering::Relaxed) { return; }
+    let ours = link.our_sync.load(Ordering::Relaxed);
+    if peer_sync > ours || (peer_sync == ours && peer < link.player()) {
+        link.master.store(false, Ordering::Relaxed);
+        link.master_by_auto.store(false, Ordering::Relaxed);
+        link.master_player.store(peer as u32, Ordering::Relaxed);
+        link.clash_first_ms.store(0, Ordering::Relaxed);
+        log::info!("ProDJ Link: player {peer} is master too (sync {peer_sync} vs ours {ours}); giving way, it keeps master");
     }
 }
 
@@ -1439,6 +1488,7 @@ impl AutoMaster {
         let since = *self.since.get_or_insert(now);
         if now.duration_since(since) >= AUTO_MASTER_AFTER {
             link.take_master("playing with no master on the network");
+            link.master_by_auto.store(true, Ordering::Relaxed);
             self.since = None;
         }
     }
@@ -3060,6 +3110,54 @@ mod sender_tests {
         assert!(!link.master.load(Ordering::Relaxed), "the pause restarted the wait");
         a.tick(&link, t0 + Duration::from_millis(4600), true, true, true);
         assert!(link.master.load(Ordering::Relaxed));
+    }
+
+    /// Two decks start playing together and both take master on their own:
+    /// the higher player number gives way after a second, the lower keeps
+    /// it.  Before, both stayed master and SYNC followed neither.
+    #[test]
+    fn two_auto_masters_settle_on_one() {
+        let t0 = Instant::now();
+        let decks: Vec<Arc<LinkState>> = [2u8, 3].iter().map(|&n| {
+            let link = LinkState::new(n);
+            let mut a = AutoMaster::default();
+            a.tick(&link, t0, true, true, true);
+            a.tick(&link, t0 + Duration::from_secs(2), true, true, true);
+            assert!(link.master.load(Ordering::Relaxed));
+            link
+        }).collect();
+        let sync = |l: &LinkState| l.our_sync.load(Ordering::Relaxed);
+        assert_eq!(sync(&decks[0]), sync(&decks[1]), "both took the same counter");
+        // Each hears the other's status every 200 ms.
+        for t in (0..=1200).step_by(200) {
+            settle_master_clash(&decks[0], 3, sync(&decks[1]), 10_000 + t);
+            settle_master_clash(&decks[1], 2, sync(&decks[0]), 10_000 + t);
+            if t < 1000 {
+                assert!(decks[1].master.load(Ordering::Relaxed), "{t} ms: a handoff's overlap is not a clash yet");
+            }
+        }
+        assert!(decks[0].master.load(Ordering::Relaxed), "player 2 keeps master");
+        assert!(!decks[1].master.load(Ordering::Relaxed), "player 3 gives way");
+        assert_eq!(decks[1].master_player.load(Ordering::Relaxed), 2, "and follows player 2");
+    }
+
+    /// A master someone chose (MASTER pressed, a handoff) is not given up to
+    /// a clash; and a newer counter wins over a lower player number.
+    #[test]
+    fn only_an_auto_master_gives_way_and_the_newer_counter_wins() {
+        let pressed_master = LinkState::new(3);
+        pressed_master.take_master("MASTER pressed");
+        for t in (0..=2000).step_by(200) { settle_master_clash(&pressed_master, 2, 0, 5_000 + t); }
+        assert!(pressed_master.master.load(Ordering::Relaxed), "the handoff decides a chosen master");
+
+        let auto = LinkState::new(2);
+        let mut a = AutoMaster::default();
+        let t0 = Instant::now();
+        a.tick(&auto, t0, true, true, true);
+        a.tick(&auto, t0 + Duration::from_secs(2), true, true, true);
+        let newer = auto.our_sync.load(Ordering::Relaxed) + 1;
+        for t in (0..=1200).step_by(200) { settle_master_clash(&auto, 3, newer, 5_000 + t); }
+        assert!(!auto.master.load(Ordering::Relaxed), "player 3's newer counter wins over our lower number");
     }
 
     #[test]
