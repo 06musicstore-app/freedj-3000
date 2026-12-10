@@ -317,20 +317,9 @@ pub fn spawn_from_env(tx: Sender<Event>, ind: Arc<Indicators>) {
 }
 
 fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
-    let open = |target: &str| -> Result<hidapi::HidDevice, String> {
-        let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
-        if target == "auto" {
-            api.open(CDJ400_VID, CDJ400_PID)
-                .map_err(|e| format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus: {e}"))
-        } else {
-            let path = std::ffi::CString::new(target).map_err(|e| e.to_string())?;
-            api.open_path(path.as_c_str()).map_err(|e| format!("{target}: {e}"))
-        }
-    };
-
     let mut announced = false;
     loop {
-        let dev = match open(target) {
+        let (mut dev, name) = match open(target) {
             Ok(d) => d,
             Err(e) => {
                 if !announced {
@@ -341,15 +330,13 @@ fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
                 continue;
             }
         };
-        if let Ok(Some(info)) = dev.get_product_info() {
-            log::info!("cdj400-hid: {target} is {}", info.product_string.unwrap_or_default());
-        }
+        log::info!("cdj400-hid: {name} is a PIONEER CDJ-400");
         announced = false;
 
         let mut st = State::new();
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; REPORT_LEN];
         loop {
-            match dev.read_timeout(&mut buf, 200) {
+            match dev.read(&mut buf) {
                 Ok(0) => continue,
                 Ok(n) => {
                     log::trace!("cdj400-hid rx: {:02X?}", &buf[..n]);
@@ -359,14 +346,41 @@ fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
                         }
                     }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    log::info!("cdj400-hid: {target} gone ({e}), watching for it");
+                    log::info!("cdj400-hid: {name} gone ({e}), watching for it");
                     break;
                 }
             }
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+}
+
+/// Open the deck's hidraw node: the one named, or the first one on the bus
+/// whose HID_ID is `0003:000008E4:00000143`.
+///
+/// The kernel hands a hidraw reader whole reports, exactly the 20 payload
+/// bytes the descriptor declares, so plain `std::fs` is all the transport
+/// needs — no HID library, and nothing to cross-compile.
+fn open(target: &str) -> Result<(std::fs::File, String), String> {
+    if target != "auto" {
+        let f = std::fs::File::open(target).map_err(|e| format!("{target}: {e}"))?;
+        return Ok((f, target.to_string()));
+    }
+    let want = format!("HID_ID=0003:{CDJ400_VID:08X}:{CDJ400_PID:08X}");
+    let dir = std::fs::read_dir("/sys/class/hidraw").map_err(|e| e.to_string())?;
+    for entry in dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let uevent = format!("/sys/class/hidraw/{name}/device/uevent");
+        let Ok(text) = std::fs::read_to_string(&uevent) else { continue };
+        if text.lines().any(|l| l.trim() == want) {
+            let node = format!("/dev/{name}");
+            let f = std::fs::File::open(&node).map_err(|e| format!("{node}: {e}"))?;
+            return Ok((f, node));
+        }
+    }
+    Err(format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus"))
 }
 
 #[cfg(test)]
