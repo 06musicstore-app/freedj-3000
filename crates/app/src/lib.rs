@@ -4314,6 +4314,7 @@ impl DeckApp {
             }
         }
         self.run_script();
+        self.browser.save_if_moved();
         self.dvs_tick();
         let frame_start = Instant::now();
         let frame_dt    = frame_start.duration_since(self.last_render);

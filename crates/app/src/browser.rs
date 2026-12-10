@@ -560,6 +560,9 @@ pub struct Browser {
     /// The source browsed last: the USB / BROWSE key goes back to it rather
     /// than to whatever stick was mounted most recently.
     last_root: Option<PathBuf>,
+    /// The folder (source root and rows entered) last written to the
+    /// positions file: `save_if_moved` writes again when it changes.
+    saved_folder: Option<(PathBuf, Vec<String>)>,
     /// PLAY LIST: the playlists only, no category column.
     playlist_only: bool,
     /// The second row of the track table: 0 off, then ARTIST, ALBUM, GENRE.
@@ -644,6 +647,7 @@ impl Browser {
             names: Vec::new(),
             positions: Default::default(),
             last_root: None,
+            saved_folder: None,
             playlist_only: false,
             detail: 0,
             info: true,
@@ -2013,6 +2017,7 @@ impl Browser {
     /// next launch opens BROWSE there.  Not in tests.
     pub fn save_positions(&mut self) {
         self.remember();
+        self.saved_folder = self.position().map(|p| (p.root, p.names));
         if cfg!(test) { return; }
         let mut all: Vec<BrowsePos> = Vec::new();
         if let Some(p) = self.last_root.as_ref().and_then(|r| self.positions.get(r)) { all.push(p.clone()); }
@@ -2034,6 +2039,21 @@ impl Browser {
         if let Some(last) = all.first() {
             if self.restore(last) { log::info!("browse: back at {} / {}", last.root.display(), last.names.join(" / ")); }
         }
+        self.saved_folder = self.position().map(|p| (p.root, p.names));
+    }
+
+    /// Once a frame: save the positions when the browser has moved to
+    /// another folder (or source) since the last save, so the next launch
+    /// opens where it was left even when nothing was loaded from there
+    /// (an app the OS kills never quits cleanly).  Moving the highlight
+    /// alone doesn't write; it is saved with the next folder or LOAD.
+    /// True when it saved.
+    pub fn save_if_moved(&mut self) -> bool {
+        if self.idle { return false; }
+        let Some(p) = self.position() else { return false };
+        if self.saved_folder.as_ref().is_some_and(|(r, n)| *r == p.root && *n == p.names) { return false; }
+        self.save_positions();
+        true
     }
 
     /// Highlight the row called `name`, if the list has one.
@@ -2742,6 +2762,38 @@ pub(crate) mod tests {
         assert!(fresh.force_media_rescan());
         assert!(!fresh.restore(&pos));
         std::env::remove_var("OPENDECK_MEDIA_DIRS");
+    }
+
+    /// Going into a folder is remembered for the next launch without a
+    /// LOAD from there (Dan, 2026-12-10: BROWSE came back at the folder of
+    /// the last load, not the one he left it in).
+    #[test]
+    fn a_folder_change_is_saved_without_a_load() {
+        let home = crate::media::tests::tempfile_like::Dir::new("browser-save-moved");
+        for d in ["Sets/Friday", "Sets/Saturday"] {
+            std::fs::create_dir_all(home.path().join(d)).unwrap();
+            std::fs::write(home.path().join(d).join("t.mp3"), b"").unwrap();
+        }
+        let mut b = Browser::new(home.path(), crate::prodj::LinkState::new(1));
+        assert!(b.save_if_moved(), "the first folder is saved");
+        assert!(!b.save_if_moved(), "standing still writes nothing");
+        b.select_named("Sets");
+        assert!(matches!(b.enter(), Enter::Folder));
+        assert!(b.save_if_moved(), "into Sets");
+        b.select_named("Saturday");
+        assert!(matches!(b.enter(), Enter::Folder));
+        assert!(b.save_if_moved(), "into Saturday");
+        b.selected = 0;
+        assert!(!b.save_if_moved(), "moving the highlight alone doesn't write");
+        // What was saved is Sets / Saturday, and a fresh browser (the next
+        // launch) comes back there.
+        let pos = b.position().unwrap();
+        assert_eq!(pos.names, ["Sets", "Saturday"]);
+        let mut fresh = Browser::new(home.path(), crate::prodj::LinkState::new(1));
+        assert!(fresh.restore(&pos));
+        assert_eq!(fresh.title(), "Saturday");
+        b.back();
+        assert!(b.save_if_moved(), "BACK out to Sets is a move too");
     }
 
     #[test]

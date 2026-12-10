@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **BROWSE remembers the folder you left it in**, not the one you last loaded from: going into a folder is saved at once, so it survives a restart, and an app the OS kills (iOS) without loading anything.
+
 ### Added
 - R36: `r36sh.py --install-remote` sets up a handheld's network shell in one step, and each handheld can dial its own port (`--dial-port`, `R36SH_PORT`) so two on one network don't take each other's commands.
 
