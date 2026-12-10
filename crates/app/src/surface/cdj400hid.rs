@@ -122,6 +122,8 @@ enum Act {
     TrackNext,
     HotCue(u8),
     BeatLoop(f32),
+    TempoReset,
+    BrowseOpen,
 }
 
 /// The button table, bytes 0-7, as the family lays it out.
@@ -146,7 +148,9 @@ const BITS: &[Bit] = &[
     Bit { byte: 2, mask: 0x80, act: Act::MemorySet },
     // byte 3
     Bit { byte: 3, mask: 0x02, act: Act::JogMode },
+    Bit { byte: 3, mask: 0x04, act: Act::TempoReset },
     Bit { byte: 3, mask: 0x08, act: Act::KeyLock },
+    Bit { byte: 3, mask: 0x20, act: Act::BrowseOpen },
     Bit { byte: 3, mask: 0x40, act: Act::Back },
     // byte 4: beat loops, 16 / 8 / 4 / 2
     Bit { byte: 4, mask: 0x10, act: Act::BeatLoop(16.0) },
@@ -175,6 +179,8 @@ pub struct State {
     jog: JogScaler,
     last_tempo: Option<f32>,
     last_needle: Option<f32>,
+    /// Browse knob position (bytes 10..11, u16 LE), so a turn becomes a delta.
+    encoder_raw: Option<u16>,
 }
 
 impl Default for State {
@@ -186,6 +192,7 @@ impl Default for State {
             jog: JogScaler::per_rev(JOG_COUNTS_PER_REV),
             last_tempo: None,
             last_needle: None,
+            encoder_raw: None,
         }
     }
 }
@@ -242,6 +249,11 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             Act::MemoryPrev => out.push(Event::Deck(CE::MemoryCueCall { next: false })),
             Act::MemoryNext => out.push(Event::Deck(CE::MemoryCueCall { next: true })),
             Act::MemoryDelete => out.push(Event::Deck(CE::MemoryCueDelete)),
+            // TEMPO RESET: back to 0 %, i.e. the middle of the fader's travel.
+            Act::TempoReset => out.push(Event::Deck(CE::TempoFader { position: 0.5 })),
+            // The BROWSE key opens the list; the app ignores it when already
+            // there. BACK (byte 3, 0x40) walks back up the tree.
+            Act::BrowseOpen => out.push(Event::Ui(UiEvent::ShowBrowse(true))),
             Act::TagTrack => out.push(Event::Ui(UiEvent::TagTrack)),
             Act::Back => out.push(Event::Deck(CE::Back)),
             Act::SeekBack => out.push(Event::Ui(UiEvent::TrackSearch { next: false })),
@@ -285,6 +297,17 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
         out.push(Event::Deck(CE::TempoFader { position }));
     }
 
+    // Browse knob (bytes 10..11, u16 LE): one count per detent, so the
+    // difference is the number of clicks. Wrapping, like the jog.
+    let encoder_raw = u16::from_le_bytes([r[10], r[11]]);
+    if let Some(prev) = st.encoder_raw {
+        let delta = encoder_raw.wrapping_sub(prev) as i16 as i32;
+        if delta != 0 {
+            out.push(Event::Deck(CE::BrowseEncoderDelta { delta }));
+        }
+    }
+    st.encoder_raw = Some(encoder_raw);
+
     // Needle search (bytes 18..19, i16 LE).
     let needle = ((i16::from_le_bytes([r[18], r[19]]) as f32 + 1.0) / 2.0).clamp(0.0, 1.0);
     if (needle - 0.5).abs() > 0.02 {
@@ -317,8 +340,9 @@ pub fn spawn_from_env(tx: Sender<Event>, ind: Arc<Indicators>) {
     }
 }
 
-fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
+fn run(target: &str, tx: Sender<Event>, ind: Arc<Indicators>) {
     let mut announced = false;
+    let mut leds_started = false;
     loop {
         let (mut dev, name) = match open(target) {
             Ok(d) => d,
@@ -333,6 +357,13 @@ fn run(target: &str, tx: Sender<Event>, _ind: Arc<Indicators>) {
         };
         log::info!("cdj400-hid: {name} is a PIONEER CDJ-400");
         announced = false;
+
+        // The lamps are opt-in: the output report's layout is Mixxx's guess
+        // for the family, never confirmed on a CDJ-400.
+        if !leds_started && std::env::var("OPENDECK_CDJ400_LEDS").is_ok() {
+            leds_started = true;
+            spawn_leds(name.clone(), Arc::clone(&ind));
+        }
 
         let mut st = State::new();
         let mut buf = [0u8; REPORT_LEN];
@@ -382,6 +413,76 @@ fn open(target: &str) -> Result<(std::fs::File, String), String> {
         }
     }
     Err(format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus"))
+}
+
+/// Build the 36-byte **lights** report (`report ID 2`, then the payload) from
+/// the deck's indicators.
+///
+/// The payload offsets and bits are Mixxx's for the family
+/// (`Pioneer-CDJ-HID.js`, packet `lights`), whose own comment calls the packet
+/// an example to be worked out — so this is offered behind
+/// `OPENDECK_CDJ400_LEDS` and not switched on by default.
+fn led_frame(ind: &Indicators) -> [u8; 37] {
+    use super::config::Indicator as I;
+    let mut f = [0u8; 37];
+    f[0] = 2; // report ID: hidraw wants it on write, strips it on read
+    // Payload byte n lives at f[n + 1].
+    let lit = |shows: I, blink_on: Option<I>| ind.led_state(shows, blink_on, |_| None);
+    let on = |i: I| ind.is_on(i, |_| None);
+
+    // byte 4: the transport lamps
+    if lit(I::Playing, Some(I::Paused)) { f[5] |= 0x80; }
+    if lit(I::Cue, Some(I::CueSettable)) { f[5] |= 0x40; }
+    if on(I::Loop) { f[5] |= 0x20; }
+    if on(I::Loop) { f[5] |= 0x10; }
+    if on(I::Loop) { f[5] |= 0x08; }
+    // byte 5: MASTER TEMPO (the deck's key lock)
+    if on(I::KeyLock) { f[6] |= 0x80; }
+    // byte 6: jog mode / reverse
+    if on(I::Vinyl) { f[7] |= 0x80; }
+    if on(I::Slip) { f[7] |= 0x10; }
+    // byte 7: the three hot cues (green = set, red = empty) and the platter
+    let cue_lamp = |slot: u8, red: u8, green: u8, f: &mut [u8; 37]| {
+        let set = match slot {
+            0 => on(I::HotCue0), 1 => on(I::HotCue1), _ => on(I::HotCue2),
+        };
+        if set { f[8] |= green } else { f[8] |= red }
+    };
+    cue_lamp(0, 0x80, 0x40, &mut f);
+    cue_lamp(1, 0x20, 0x10, &mut f);
+    cue_lamp(2, 0x08, 0x04, &mut f);
+    // byte 8: BROWSE
+    f[9] |= 0x01;
+    f
+}
+
+/// Push the lamps to the deck whenever they change (20 Hz, so the 2 Hz blinks
+/// land). A write error means the deck was pulled: wait for it to come back.
+fn spawn_leds(node: String, ind: Arc<Indicators>) {
+    if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
+        log::info!("cdj400-hid: driving the lamps on {node}");
+        loop {
+            let Ok(mut dev) = std::fs::OpenOptions::new().write(true).open(&node) else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            };
+            let mut last = [0xFFu8; 37];
+            loop {
+                let frame = led_frame(&ind);
+                if frame != last {
+                    use std::io::Write;
+                    if dev.write_all(&frame).is_err() {
+                        break;
+                    }
+                    last = frame;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }) {
+        log::warn!("cdj400-leds: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +599,32 @@ mod tests {
         r[5] = 0;
         let evs = deck(&decode(&mut st, &r));
         assert!(matches!(evs.as_slice(), [CE::HotCueRelease { slot: 0 }]), "{evs:?}");
+    }
+
+    #[test]
+    fn the_browse_knob_reports_clicks() {
+        // Measured on the unit: byte 10 counts one per detent in both
+        // directions, and the rest of the report carries it unchanged.
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[10] = 0x32;
+        decode(&mut st, &r);
+        r[10] = 0x35;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::BrowseEncoderDelta { delta: 3 }]), "{evs:?}");
+        r[10] = 0x33;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::BrowseEncoderDelta { delta: -2 }]), "{evs:?}");
+        // No turn, no event.
+        assert!(deck(&decode(&mut st, &r)).is_empty());
+    }
+
+    #[test]
+    fn the_lamp_frame_puts_the_report_id_first() {
+        let f = led_frame(&Indicators::default());
+        assert_eq!(f[0], 2, "report ID on the wire");
+        // BROWSE lamp is always on while the browser is available.
+        assert_eq!(f[9] & 0x01, 0x01);
     }
 
     #[test]

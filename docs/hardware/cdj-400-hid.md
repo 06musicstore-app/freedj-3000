@@ -109,6 +109,43 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08e4", ATTRS{idProduct}=="0143", \
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
+## Confirmed on the hardware, one control at a time
+
+Each line below is a single action by the operator with the report delta read
+back from the trace log, never a guess from the family table:
+
+| control | delta seen | maps to |
+|---|---|---|
+| PLAY | `[0]00->80` then `80->00` | `PlayPause` |
+| CUE | `[0]00->40` then `40->00` | `Cue{pressed:true/false}` |
+| BACK | `[3]00->40` then `40->00` | `Back` (a level up in BROWSE) |
+| platter turn | `[14]70->74->78…`, `[16]00->28->32`, `[7]40<->c0` | `JogDelta`, direction/moving bits |
+| browse knob | `[10]32->31->30->2e` then `2f->3a` | `BrowseEncoderDelta` |
+| tempo fader | `[12..13]` −1000 … +1000 | `TempoFader` |
+
+The platter turned by its rim reports `0x40`/`0x80` (direction, moving) and
+**not** `0x20`: that bit is the top-plate touch sensor alone, which is what the
+code reads.
+
+## Lamps
+
+The 36-byte output report carries the lamps. Its layout is only known from
+Mixxx's `lights` packet for the family, which their own comment calls an
+example still to be worked out, so it is **off unless asked for**:
+
+```sh
+OPENDECK_CDJ400_LEDS=1 OPENDECK_CDJ400_HID=auto ./opendeck track.mp3
+```
+
+What it writes, at 20 Hz so the 2 Hz blinks land, is the payload Mixxx lists
+(PLAY, CUE, LOOP IN/OUT, RELOOP on byte 4; MASTER TEMPO on 5; JOG MODE and REV
+on 6; the three hot cues green/red on 7; BROWSE on 8), with the report ID 2 in
+front, which hidraw wants on write and strips on read.
+
+If the deck's lamps misbehave, that flag is the first thing to turn off — and
+the byte/bit to correct is then a capture away: the same trace log shows what
+the deck sends when a lamp is toggled by hand.
+
 ## Not done yet
 
 - **The output report (36 bytes).** PLAY/CUE lamps, the time and BPM readouts
