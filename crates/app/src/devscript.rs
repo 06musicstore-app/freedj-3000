@@ -8,6 +8,7 @@
 //! | action | does |
 //! |---|---|
 //! | `sync` / `unsync` | SYNC on / off |
+//! | `tempo=<±pct>` | move the tempo by that many percent (the pitch ± buttons) |
 //! | `play` | PLAY |
 //! | `jogmode=cdj` / `jogmode=vinyl` | JOG MODE (not saved) |
 //! | `jog=<delta>x<frames>` | one jog delta per frame for that many frames |
@@ -36,6 +37,8 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Sync(bool),
+    /// The pitch ± buttons: move the tempo by this many percent.
+    Tempo(f32),
     Play,
     JogVinyl(bool),
     Jog { delta: i32, frames: u32 },
@@ -86,6 +89,7 @@ pub fn parse(src: &str) -> Result<Vec<(f64, Action)>, String> {
             "quit" => Action::Quit,
             "deckview" => Action::DeckView,
             "layer" => Action::Layer,
+            _ if act.starts_with("tempo=") => Action::Tempo(act[6..].parse().map_err(|_| format!("{entry:?}: bad tempo step"))?),
             _ if act.starts_with("screen=") => Action::Screen(act[7..].to_string()),
             _ if act.starts_with("open=") => Action::Open(act[5..].to_string()),
             _ if act.starts_with("source=") => Action::Source(act[7..].to_string()),
@@ -197,6 +201,13 @@ mod tests {
     }
 
     /// `layer` flips a dual deck's screen to the other layer, as TAB does.
+    #[test]
+    fn parses_tempo_steps() {
+        let v: Vec<Action> = parse("20:tempo=2; 21:tempo=-0.5").unwrap().into_iter().map(|(_, a)| a).collect();
+        assert_eq!(v, vec![Action::Tempo(2.0), Action::Tempo(-0.5)]);
+        assert!(parse("1:tempo=up").is_err());
+    }
+
     #[test]
     fn parses_layer() {
         let v: Vec<Action> = parse("4:layer; 5:play; 8:layer").unwrap().into_iter().map(|(_, a)| a).collect();

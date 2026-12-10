@@ -32,7 +32,9 @@ Each check reads the bench's own view of OpenDeck, as another player sees it:
 | `sync` | after SYNC, OpenDeck reports 126 BPM, synced, its beats within 0.05 beat of the master's |
 | `trackinfo` | the bench reads OpenDeck's loaded track from its dbserver. **Known failure (XFAIL)**: Deckbench reads 12 arguments a message at most, our rows carry a CDJ-3000's 16 ([#62](https://github.com/audiodestrukt/freedj-3000/issues/62)) |
 | `waveform` | the bench reads OpenDeck's overview, detail and beat grid, the grid at the track's tempo |
+| `follow` | the master moves 126 → 130 BPM after SYNC; OpenDeck, synced, reports 130 |
 | `master` | after MASTER, OpenDeck is the tempo master and player 2 has let go |
+| `lead` | OpenDeck, the master, moves its pitch +2 % (`tempo=2` in the script); player 3, synced, reports the same tempo |
 | `loopbeats` | `tools/deckbench/loop_beats.py`: a 1-beat loop sends its beat once each time round, on the same beat of the bar ([link-loop-timing.md](../design/link-loop-timing.md)) |
 
 A known failure prints XFAIL and does not fail the run; one that starts

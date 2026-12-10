@@ -2773,6 +2773,7 @@ impl DeckApp {
             log::info!("script: {a:?}");
             match a {
                 A::Sync(on) => self.link.sync.store(on, Ordering::Relaxed),
+                A::Tempo(pct) => self.apply(Event::Deck(ControlEvent::TempoNudge { delta: pct / 100.0 })),
                 A::Play => self.lock_in_play(),
                 A::JogVinyl(v) => self.settings.jog_vinyl = v,
                 A::Jog { .. } => {}

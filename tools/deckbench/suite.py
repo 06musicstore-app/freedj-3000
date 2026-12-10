@@ -21,6 +21,10 @@ OpenDeck, as another player on the network would see it:
   waveform   The bench reads OpenDeck's waveform and beat grid from its
              dbserver: the overview, the detail, a grid at the track's
              tempo.
+  follow     The master moves its pitch (126 -> 130 BPM) after SYNC:
+             OpenDeck, synced, goes with it.
+  lead       OpenDeck, now the master, moves its pitch (+2 %): player 3,
+             synced, goes with it.
   master     MASTER: OpenDeck takes the tempo master role from player 2,
              and player 2 lets it go.
   loopbeats  A one-beat loop sends its beat once each time round
@@ -37,9 +41,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ME = "127.0.0.1"          # OpenDeck on lo
 PLAYER = 4
 MASTER_TEMPO = 126.0
-# 3 s: play. 5 s: SYNC to player 2. 16 s: MASTER. 26 s: quit.
-SCRIPT = "3:play; 5:sync; 16:press=MASTER; 26:quit"
-SYNC_AT, MASTER_AT = 12.0, 22.0   # when the bench's view is read for each
+# 3 s: play. 5 s: SYNC to player 2. (12.5 s: player 2 moves to 130 BPM.)
+# 16 s: MASTER. 22.5 s: pitch +2 %. 28 s: quit.
+SCRIPT = "3:play; 5:sync; 16:press=MASTER; 22.5:tempo=2; 28:quit"
+FOLLOW_TEMPO, FOLLOW_MOVE_AT = 130.0, 12.5
+SYNC_AT, FOLLOW_AT, MASTER_AT, LEAD_AT = 12.0, 15.5, 22.0, 26.5   # when the bench's view is read for each
 # Known failures, by check: the reason and the issue.  The suite passes with
 # them failing (XFAIL) and says so when one starts passing (XPASS: drop it).
 KNOWN = {
@@ -71,7 +77,7 @@ class Suite:
         from deckbench.testing import Bench
         # The real ports (shift 0): OpenDeck uses them. Each bench deck binds
         # its own address (127.0.0.2, .3), OpenDeck its own (127.0.0.1).
-        with Bench(numbers=[2, 3], on=True, init={2: "play,master"}, shift=0) as bench:
+        with Bench(numbers=[2, 3], on=True, init={2: "play,master", 3: "play,sync"}, shift=0) as bench:
             bench.post(f"api/deck/2/tempo/{MASTER_TEMPO:g}")
             env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
             env.update(XDG_DATA_HOME=str(work / "xdg"), XDG_CONFIG_HOME=str(work / "xdg"), OPENDECK_LINK_IFACE="lo",
@@ -88,7 +94,10 @@ class Suite:
                     el = time.time() - t0
                     s = bench.state()
                     me = self.device(s)
-                    for mark in (SYNC_AT, MASTER_AT):
+                    if el >= FOLLOW_MOVE_AT and "moved" not in snaps:
+                        snaps["moved"] = True
+                        bench.post(f"api/deck/2/tempo/{FOLLOW_TEMPO:g}")
+                    for mark in (SYNC_AT, FOLLOW_AT, MASTER_AT, LEAD_AT):
                         if el >= mark and mark not in snaps:
                             snaps[mark] = s
                     # Ask for the track's metadata once OpenDeck has a track loaded.
@@ -129,6 +138,24 @@ class Suite:
         d = (beat_at(me["phase"], t) - beat_at(deck["phase"], t)) % 1.0
         d = min(d, 1.0 - d)
         self.check("sync", d < 0.05, f"{st['bpm']:.2f} BPM, synced, beats {d:.3f} beat from the master's")
+
+    def check_follow(self, s):
+        me = self.device(s) if s else None
+        if not me:
+            return self.check("follow", False, "the bench never saw OpenDeck")
+        st = me["status"]
+        self.check("follow", st.get("sync") and abs(st.get("bpm", 0) - FOLLOW_TEMPO) < 0.05,
+                   f"master moved to {FOLLOW_TEMPO:g} BPM; OpenDeck synced={st.get('sync')} at {st.get('bpm')} BPM")
+
+    def check_lead(self, s):
+        me = self.device(s) if s else None
+        if not me:
+            return self.check("lead", False, "the bench never saw OpenDeck")
+        st, d3 = me["status"], s["decks"]["3"]
+        mine, theirs = st.get("bpm", 0), d3.get("bpm", 0)
+        moved = abs(mine - FOLLOW_TEMPO) > 1.0
+        self.check("lead", st.get("master") and moved and d3.get("sync") and abs(mine - theirs) < 0.05,
+                   f"OpenDeck master={st.get('master')} at {mine} BPM after +2 %; player 3 synced={d3.get('sync')} at {theirs} BPM")
 
     def check_master(self, s):
         me = self.device(s) if s else None
@@ -176,7 +203,7 @@ def main():
     ap.add_argument("--deckbench", default=os.path.expanduser("~/sandbox/thirdparty/deckbench"))
     ap.add_argument("--track", default=str(ROOT / "amplificate.mp3"))
     ap.add_argument("--keep", help="keep the logs and the bench's view in this folder")
-    ap.add_argument("--only", type=lambda v: v.split(","), help="run only these checks (sync,trackinfo,waveform,master,loopbeats)")
+    ap.add_argument("--only", type=lambda v: v.split(","), help="run only these checks (sync,follow,trackinfo,waveform,master,lead,loopbeats)")
     a = ap.parse_args()
     for p, what in ((a.opendeck, "OpenDeck (cargo build --release -p opendeck-app)"), (a.deckbench, "Deckbench"), (a.track, "the track")):
         if not os.path.exists(p):
@@ -185,7 +212,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
 
     s = Suite(a)
-    if any(s.wanted(n) for n in ("sync", "trackinfo", "waveform", "master")):
+    if any(s.wanted(n) for n in ("sync", "follow", "trackinfo", "waveform", "master", "lead")):
         snaps = s.run_link(work)
         if s.wanted("sync"):
             s.check_sync(snaps.get(SYNC_AT))
@@ -193,8 +220,12 @@ def main():
             s.check_trackinfo(snaps.get("last"), snaps.get("metadata_error"))
         if s.wanted("waveform"):
             s.check_waveform(snaps)
+        if s.wanted("follow"):
+            s.check_follow(snaps.get(FOLLOW_AT))
         if s.wanted("master"):
             s.check_master(snaps.get(MASTER_AT))
+        if s.wanted("lead"):
+            s.check_lead(snaps.get(LEAD_AT))
     if s.wanted("loopbeats"):
         s.check_loopbeats(work)
 
