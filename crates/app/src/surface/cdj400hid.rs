@@ -69,6 +69,7 @@ use super::lanhid::JogScaler;
 use super::Indicators;
 use crate::input::{Event, UiEvent};
 use opendeck_protocol::ControlEvent as CE;
+use std::io::Read;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
