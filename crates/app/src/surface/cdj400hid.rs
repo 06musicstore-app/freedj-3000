@@ -123,7 +123,7 @@ enum Act {
     HotCue(u8),
     BeatLoop(f32),
     TempoReset,
-    BrowseOpen,
+    KnobPush,
 }
 
 /// The button table, bytes 0-7, as the family lays it out.
@@ -150,7 +150,7 @@ const BITS: &[Bit] = &[
     Bit { byte: 3, mask: 0x02, act: Act::JogMode },
     Bit { byte: 3, mask: 0x04, act: Act::TempoReset },
     Bit { byte: 3, mask: 0x08, act: Act::KeyLock },
-    Bit { byte: 3, mask: 0x20, act: Act::BrowseOpen },
+    Bit { byte: 3, mask: 0x20, act: Act::KnobPush },
     Bit { byte: 3, mask: 0x40, act: Act::Back },
     // byte 4: beat loops, 16 / 8 / 4 / 2
     Bit { byte: 4, mask: 0x10, act: Act::BeatLoop(16.0) },
@@ -251,9 +251,11 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             Act::MemoryDelete => out.push(Event::Deck(CE::MemoryCueDelete)),
             // TEMPO RESET: back to 0 %, i.e. the middle of the fader's travel.
             Act::TempoReset => out.push(Event::Deck(CE::TempoFader { position: 0.5 })),
-            // The BROWSE key opens the list; the app ignores it when already
-            // there. BACK (byte 3, 0x40) walks back up the tree.
-            Act::BrowseOpen => out.push(Event::Ui(UiEvent::ShowBrowse(true))),
+            // The browse knob's push is ENTER: descend into the highlighted
+            // folder, or load the highlighted track and go back to the deck
+            // (`DeckApp` does exactly that with `Load` in BROWSE). BACK
+            // (byte 3, 0x40) walks back up the tree.
+            Act::KnobPush => out.push(Event::Deck(CE::Load)),
             Act::TagTrack => out.push(Event::Ui(UiEvent::TagTrack)),
             Act::Back => out.push(Event::Deck(CE::Back)),
             Act::SeekBack => out.push(Event::Ui(UiEvent::TrackSearch { next: false })),
@@ -426,33 +428,49 @@ fn led_frame(ind: &Indicators) -> [u8; 37] {
     use super::config::Indicator as I;
     let mut f = [0u8; 37];
     f[0] = 2; // report ID: hidraw wants it on write, strips it on read
-    // Payload byte n lives at f[n + 1].
+    // Payload byte n lives at f[n + 1]. Every lamp Mixxx maps for the family
+    // is here; the ones OpenDeck has no indicator for are marked and left 0
+    // rather than faked.
     let lit = |shows: I, blink_on: Option<I>| ind.led_state(shows, blink_on, |_| None);
     let on = |i: I| ind.is_on(i, |_| None);
 
-    // byte 4: the transport lamps
-    if lit(I::Playing, Some(I::Paused)) { f[5] |= 0x80; }
-    if lit(I::Cue, Some(I::CueSettable)) { f[5] |= 0x40; }
-    if on(I::Loop) { f[5] |= 0x20; }
-    if on(I::Loop) { f[5] |= 0x10; }
-    if on(I::Loop) { f[5] |= 0x08; }
-    // byte 5: MASTER TEMPO (the deck's key lock)
-    if on(I::KeyLock) { f[6] |= 0x80; }
-    // byte 6: jog mode / reverse
-    if on(I::Vinyl) { f[7] |= 0x80; }
-    if on(I::Slip) { f[7] |= 0x10; }
-    // byte 7: the three hot cues (green = set, red = empty) and the platter
-    let cue_lamp = |slot: u8, red: u8, green: u8, f: &mut [u8; 37]| {
-        let set = match slot {
-            0 => on(I::HotCue0), 1 => on(I::HotCue1), _ => on(I::HotCue2),
-        };
+    // ── byte 4 ──────────────────────────────────────────────────────────
+    // 0x01 screen_acue   — the deck's display, nothing to drive it with
+    // 0x02 remain        — "   "
+    // 0x04 screen_flag_1 — "   "
+    if on(I::Loop) { f[5] |= 0x08; }                 // 0x08 reloop_exit
+    if on(I::Loop) { f[5] |= 0x10; }                 // 0x10 cue_out (LOOP OUT)
+    if on(I::Loop) { f[5] |= 0x20; }                 // 0x20 cue_in  (LOOP IN)
+    if lit(I::Cue, Some(I::CueSettable)) { f[5] |= 0x40; }  // 0x40 cue
+    if lit(I::Playing, Some(I::Paused)) { f[5] |= 0x80; }   // 0x80 play
+
+    // ── byte 5 ──────────────────────────────────────────────────────────
+    // 0x01 screen_memory, 0x02 + 0x04 flags, 0x08 screen_wide,
+    // 0x10/0x20/0x40 the 16 % / 10 % / 6 % range lamps: the deck's display
+    // and its TEMPO RANGE readout, none of them exposed as indicators here.
+    if on(I::KeyLock) { f[6] |= 0x80; }              // 0x80 master_tempo
+
+    // ── byte 6 ──────────────────────────────────────────────────────────
+    // 0x01/0x02/0x04/0x08 beatloop 16/8/4/2 — OpenDeck reports the loop as a
+    //                     single bit, so which size to light is not known
+    if on(I::Slip) { f[7] |= 0x10; }                 // 0x10 reverse
+    if on(I::Vinyl) { f[7] |= 0x20; }                // 0x20 jog_dashed_circle
+    if on(I::Vinyl) { f[7] |= 0x40; }                // 0x40 jog_vinyl_logo
+    if on(I::Vinyl) { f[7] |= 0x80; }                // 0x80 jog_mode (VINYL)
+
+    // ── byte 7 ──────────────────────────────────────────────────────────
+    // 0x01 jog_touch_highlight and 0x02 screen_flag_9: no indicator.
+    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; 37]| {
         if set { f[8] |= green } else { f[8] |= red }
     };
-    cue_lamp(0, 0x80, 0x40, &mut f);
-    cue_lamp(1, 0x20, 0x10, &mut f);
-    cue_lamp(2, 0x08, 0x04, &mut f);
-    // byte 8: BROWSE
-    f[9] |= 0x01;
+    cue_lamp(on(I::HotCue2), 0x08, 0x04, &mut f);    // hot cue 3
+    cue_lamp(on(I::HotCue1), 0x20, 0x10, &mut f);    // hot cue 2
+    cue_lamp(on(I::HotCue0), 0x80, 0x40, &mut f);    // hot cue 1
+
+    // ── byte 8 ──────────────────────────────────────────────────────────
+    f[9] |= 0x01;                                    // browse: always available
+    // 0x02..0x20 flags, 0x40 menu, 0x80 taglist: the screen keys of the deck's
+    // own UI, which this app draws on the Pi's screen instead.
     f
 }
 
@@ -599,6 +617,20 @@ mod tests {
         r[5] = 0;
         let evs = deck(&decode(&mut st, &r));
         assert!(matches!(evs.as_slice(), [CE::HotCueRelease { slot: 0 }]), "{evs:?}");
+    }
+
+    #[test]
+    fn the_knob_push_is_enter() {
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[3] = 0x20; // browse knob pressed
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::Load]), "{evs:?}");
+        // BACK sits next door on byte 3 and must not be confused with it.
+        let mut r = report(0, 0, 0, 0);
+        r[3] = 0x40;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::Back]), "{evs:?}");
     }
 
     #[test]

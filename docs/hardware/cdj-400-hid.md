@@ -122,6 +122,9 @@ back from the trace log, never a guess from the family table:
 | platter turn | `[14]70->74->78…`, `[16]00->28->32`, `[7]40<->c0` | `JogDelta`, direction/moving bits |
 | browse knob | `[10]32->31->30->2e` then `2f->3a` | `BrowseEncoderDelta` |
 | tempo fader | `[12..13]` −1000 … +1000 | `TempoFader` |
+| browse knob click | `[10]` one count per detent | `BrowseEncoderDelta` |
+| browse knob push | `[3]00->20` | `Load` — ENTER: into the folder, or load the track |
+| BROWSE / TEMPO RESET | `[3]` `0x20` / `0x04` | `Load` / fader back to centre |
 
 The platter turned by its rim reports `0x40`/`0x80` (direction, moving) and
 **not** `0x20`: that bit is the top-plate touch sensor alone, which is what the
