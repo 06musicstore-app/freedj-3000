@@ -4043,6 +4043,98 @@ impl DeckApp {
         for ev in evs { self.apply(ev); }
     }
 
+    /// Draw into the host's screen (`display`, Overdeck's display contract)
+    /// off-screen, with no window and no event loop: on a desktop host, and
+    /// on a handheld under KMSDRM where the deck loop has no window system.
+    /// False when there is no screen or it could not be drawn on.
+    pub(crate) fn open_display(&mut self) -> bool {
+        let Some(path) = self.display.clone() else { return false };
+        let layout_w = self.initial_window_size().0;
+        let made = framehost::FrameHost::open(&path, layout_w).and_then(|f| {
+            let (w, h) = f.size_px;
+            let r = self.offscreen_renderer(w, h, f.ppp, &f)?;
+            Ok((f, r))
+        });
+        match made {
+            Ok((f, (r, software))) => {
+                // Software draws a frame in ~40 ms on an R36 (four A35s):
+                // 20 a second, so it keeps to time and leaves the cores free.
+                if software { self.refresh_interval = Duration::from_millis(50); }
+                self.host = Some(Host::Frames(f));
+                self.renderer = Some(r);
+                self.apply_wave_color();
+                true
+            }
+            Err(e) => { log::error!("display {}: {e:#}; no screen", path.display()); self.display = None; false }
+        }
+    }
+
+    /// The renderer for a host's screen: wgpu off-screen, or (with
+    /// `renderer-sdl`) SDL's software renderer when wgpu can't start, or when
+    /// `OPENDECK_RENDERER=sdl`.  wgpu panics rather than fails on some GL
+    /// drivers (libmali's EGL has no default display: an R36 handheld), so
+    /// its panic is caught here.
+    /// Whether it draws in software, too.
+    fn offscreen_renderer(&self, w: u32, h: u32, ppp: f32, f: &framehost::FrameHost) -> anyhow::Result<(Box<dyn Renderer>, bool)> {
+        let want_sdl = std::env::var("OPENDECK_RENDERER").is_ok_and(|r| r == "sdl");
+        let gpu = if want_sdl && cfg!(feature = "renderer-sdl") { Err(anyhow::anyhow!("OPENDECK_RENDERER=sdl")) } else {
+            let (wave, sink) = (&self.waveform, f.sink());
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pollster::block_on(WgpuRenderer::offscreen(w, h, ppp, wave, sink)))) {
+                Ok(r) => r.map(|r| (Box::new(r) as Box<dyn Renderer>, false)),
+                Err(p) => Err(anyhow::anyhow!("wgpu panicked: {}", p.downcast_ref::<&str>().copied()
+                    .or_else(|| p.downcast_ref::<String>().map(String::as_str)).unwrap_or("?"))),
+            }
+        };
+        #[cfg(feature = "renderer-sdl")]
+        let gpu = gpu.or_else(|e| {
+            log::warn!("display: wgpu off-screen: {e:#}; drawing in software (SDL)");
+            sdl_backend::SdlRenderer::offscreen(w, h, &self.waveform, f.sink()).map(|r| (Box::new(r) as Box<dyn Renderer>, true))
+        });
+        gpu
+    }
+
+    /// Drawing into a host's screen: no compositor to pace us, so a frame
+    /// when one is due (the display rate playing, the idle rate paused) or at
+    /// once when a touch comes in.  When to look again, or None with no
+    /// host's screen.
+    pub(crate) fn frames_tick(&mut self) -> Option<Instant> {
+        let Some(Host::Frames(f)) = &mut self.host else { return None };
+        let touched = f.poll();
+        // At most the display rate (60, or 20 drawing in software).
+        let max = 1.0 / self.refresh_interval.as_secs_f32().max(1e-3);
+        let fps = if self.full_rate { max } else { self.idle_fps.unwrap_or(max).min(max) };
+        let due = self.last_render + Duration::from_secs_f32(1.0 / fps);
+        if touched || Instant::now() >= due { self.render_frame(); } else { self.apply_queued(); }
+        let next = self.last_render + Duration::from_secs_f32(1.0 / fps);
+        // Touches aren't events, so look for them at the display rate even when idle.
+        Some(next.min(Instant::now() + Duration::from_millis(16)))
+    }
+
+    /// A frame's work with nothing to draw on: a plugin deck in a host with
+    /// no display (a handheld under KMSDRM, a server), where the deck loop
+    /// runs without a window ([`DeckHost`]'s headless loop).  Its events,
+    /// loads, stems and media, the script and DVS, and the end of the track;
+    /// the audio runs on its own threads as ever.
+    pub(crate) fn headless_tick(&mut self) {
+        self.run_script();
+        self.dvs_tick();
+        let mut pending = std::mem::take(&mut self.events);
+        pending.extend(self.event_rx.try_iter());
+        for ev in pending { self.apply(ev); }
+        self.follow_poll();
+        self.poll_fetch();
+        self.poll_stems();
+        self.poll_media();
+        self.jog_idle();
+        // The end of the track: stop there, as a frame does (SINGLE mode).
+        let decoded_to_end = self.audio.position.load(Ordering::Relaxed) >= self.audio.len() as u64;
+        if decoded_to_end && self.audio.in_flight.load(Ordering::Relaxed) == 0 && self.audio.playing.load(Ordering::Relaxed) {
+            self.audio.playing.store(false, Ordering::Relaxed);
+            log::info!("end of track — stopped");
+        }
+        self.frame_count += 1;
+    }
+
     /// DECK VIEW changed: draw the whole deck or the screen alone, and
     /// resize the window to the new shape (fitted to its monitor, as at
     /// launch), so neither ends up letterboxed in the other's window.
@@ -5895,23 +5987,7 @@ impl ApplicationHandler for DeckApp {
         }
 
         // A host's screen to draw into: no window.
-        if let Some(path) = self.display.clone() {
-            let layout_w = self.initial_window_size().0;
-            let made = framehost::FrameHost::open(&path, layout_w).and_then(|f| {
-                let (w, h) = f.size_px;
-                let r = pollster::block_on(WgpuRenderer::offscreen(w, h, f.ppp, &self.waveform, f.sink()))?;
-                Ok((f, r))
-            });
-            match made {
-                Ok((f, r)) => {
-                    self.host = Some(Host::Frames(f));
-                    self.renderer = Some(Box::new(r));
-                    self.apply_wave_color();
-                }
-                Err(e) => { log::error!("display {}: {e:#}; no screen", path.display()); self.display = None; }
-            }
-            return;
-        }
+        if self.display.is_some() { self.open_display(); return; }
 
         let (win_w, win_h) = self.initial_window_size();
         let mut attrs = WindowAttributes::default().with_title("freedj-3000");
@@ -6114,14 +6190,8 @@ impl ApplicationHandler for DeckApp {
         // Drawing into a host's screen: no compositor to pace us, so a timer
         // (the display rate playing, the idle rate paused) — and at once when
         // a touch comes in.
-        if let Some(Host::Frames(f)) = &mut self.host {
-            let touched = f.poll();
-            let fps = if self.full_rate { 60.0 } else { self.idle_fps.unwrap_or(60.0) };
-            let due = self.last_render + Duration::from_secs_f32(1.0 / fps);
-            if touched || Instant::now() >= due { self.render_frame(); }
-            let next = self.last_render + Duration::from_secs_f32(1.0 / fps);
-            // Touches aren't events, so look for them at the display rate even when idle.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next.min(Instant::now() + Duration::from_millis(16))));
+        if let Some(next) = self.frames_tick() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
             return;
         }
         // Occluded (iOS background): idle completely — no self-driven frames, no
@@ -6796,7 +6866,8 @@ pub enum HostCmd {
 /// rest of the process.
 pub struct DeckHost {
     tx:    mpsc::Sender<HostCmd>,
-    proxy: Mutex<winit::event_loop::EventLoopProxy<()>>,
+    /// The window loop's waker; none on the headless loop, which polls.
+    proxy: Option<Mutex<winit::event_loop::EventLoopProxy<()>>>,
     /// Signalled when the loop has ended and its decks are dropped.
     done:  Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
@@ -6830,7 +6901,20 @@ impl DeckHost {
         std::thread::Builder::new().name("opendeck-ui".into()).spawn(move || {
             let built = os::event_loop(true);
             let event_loop = match built {
-                Ok(el) => { let _ = ptx.send(Ok(el.create_proxy())); el }
+                Ok(el) => { let _ = ptx.send(Ok(Some(el.create_proxy()))); el }
+                // No window system (no X11 or Wayland: a handheld under
+                // KMSDRM, a server): the decks still play, driven from here,
+                // and a deck given a host's screen (OVERDECK_DISPLAY) still
+                // draws into it, off-screen.
+                Err(e) if cfg!(target_os = "linux") => {
+                    log::warn!("deck loop: no window system ({e:#}); the decks run without windows");
+                    let _ = ptx.send(Ok(None));
+                    headless_loop(rx);
+                    let (lock, cv) = &*done2;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    cv.notify_all();
+                    return;
+                }
                 Err(e) => { let _ = ptx.send(Err(e)); return; }
             };
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -6842,7 +6926,7 @@ impl DeckHost {
             cv.notify_all();
         }).context("could not start the deck loop's thread")?;
         let proxy = prx.recv().context("the deck loop's thread died")??;
-        Ok(DeckHost { tx, proxy: Mutex::new(proxy), done })
+        Ok(DeckHost { tx, proxy: proxy.map(Mutex::new), done })
     }
 
     fn send(&self, cmd: HostCmd) {
@@ -6851,7 +6935,7 @@ impl DeckHost {
     /// A deck's event channel has something in it (a plugin parameter
     /// moved): wake the loop, which applies it now rather than at the next
     /// frame (up to 16 ms later, and later still while idle).
-    pub fn wake(&self) { let _ = self.proxy.lock().unwrap().send_event(()); }
+    pub fn wake(&self) { if let Some(p) = &self.proxy { let _ = p.lock().unwrap().send_event(()); } }
     pub fn add(&self, id: u64, cfg: Config) { self.send(HostCmd::Add(id, cfg)); }
     /// Close a deck and wait (up to 2 s) until it is dropped: its window,
     /// GPU surface and audio gone.  A host may exit, and unload the GPU
@@ -6864,6 +6948,38 @@ impl DeckHost {
         if done.recv_timeout(Duration::from_secs(2)).is_err() {
             log::warn!("deck loop: deck {id} not closed after 2 s; going on");
         }
+    }
+}
+
+/// The deck loop with no windows: build and drop decks as asked, and tick
+/// each one every few milliseconds (the events a plugin queues wait at most
+/// that long; the audio doesn't wait at all).
+fn headless_loop(rx: mpsc::Receiver<HostCmd>) {
+    let mut decks: Vec<(u64, DeckApp)> = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(HostCmd::Add(id, cfg)) => match build(cfg, Platform::native()) {
+                Ok(mut d) => {
+                    d.multi = true;
+                    let shown = d.open_display();
+                    log::info!("deck loop: deck {id} up, {} ({} in all)",
+                               if shown { "drawing into the host's screen" } else { "no screen" }, decks.len() + 1);
+                    decks.push((id, d));
+                }
+                Err(e) => log::error!("deck loop: deck {id} did not start: {e:#}"),
+            },
+            Ok(HostCmd::Remove(id, ack)) => {
+                decks.retain(|(i, _)| *i != id);
+                log::info!("deck loop: deck {id} closed ({} left)", decks.len());
+                if let Some(a) = ack { let _ = a.send(()); }
+            }
+            Ok(HostCmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                log::info!("deck loop: closing {} deck(s)", decks.len());
+                return;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        for (_, d) in &mut decks { if d.frames_tick().is_none() { d.headless_tick(); } }
     }
 }
 
