@@ -471,7 +471,6 @@ fn led_frame(ind: &Indicators) -> [u8; 37] {
     // Payload byte n lives at f[n + 1]. Every lamp Mixxx maps for the family
     // is here; the ones OpenDeck has no indicator for are marked and left 0
     // rather than faked.
-    let lit = |shows: I, blink_on: Option<I>| ind.led_state(shows, blink_on, |_| None);
     let on = |i: I| ind.is_on(i, |_| None);
 
     // ── byte 4 ──────────────────────────────────────────────────────────
@@ -481,8 +480,12 @@ fn led_frame(ind: &Indicators) -> [u8; 37] {
     if on(I::Loop) { f[5] |= 0x08; }                 // 0x08 reloop_exit
     if on(I::Loop) { f[5] |= 0x10; }                 // 0x10 cue_out (LOOP OUT)
     if on(I::Loop) { f[5] |= 0x20; }                 // 0x20 cue_in  (LOOP IN)
-    if lit(I::Cue, Some(I::CueSettable)) { f[5] |= 0x40; }  // 0x40 cue
-    if lit(I::Playing, Some(I::Paused)) { f[5] |= 0x80; }   // 0x80 play
+    // Steady only. The deck blinks a lamp whenever the same bit is written
+    // again while it is already set, so a blinking bit in this frame (the
+    // paused PLAY lamp, say) makes *every other* lamp blink with it — measured
+    // on the unit: one identical frame rewritten at 2 Hz blinks MASTER TEMPO.
+    if on(I::Cue) { f[5] |= 0x40; }        // 0x40 cue
+    if on(I::Playing) { f[5] |= 0x80; }    // 0x80 play
 
     // ── byte 5 ──────────────────────────────────────────────────────────
     // 0x01 screen_memory, 0x02 + 0x04 flags, 0x08 screen_wide,
@@ -548,14 +551,15 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
             let mut last = [0xFFu8; 37];
             let mut ticks = 0u32;
             loop {
+                // Every 5 s: re-ask for the mode, so a deck that dropped out
+                // of HID mode comes back on its own. The lamps themselves are
+                // written **only** when they really change: rewriting an
+                // unchanged frame makes the deck blink the bits that are set.
+                if ticks % 100 == 0 && request_hid_mode(&mut dev).is_err() {
+                    break;
+                }
                 let frame = led_frame(&ind);
-                // Every 5 s: re-ask for the mode and repaint, so a deck that
-                // forgot us comes back on its own.
-                let refresh = ticks % 100 == 0;
-                if frame != last || refresh {
-                    if request_hid_mode(&mut dev).is_err() {
-                        break;
-                    }
+                if frame != last {
                     use std::io::Write;
                     if dev.write_all(&frame).is_err() {
                         break;

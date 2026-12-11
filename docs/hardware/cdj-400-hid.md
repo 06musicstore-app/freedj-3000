@@ -150,7 +150,13 @@ back by itself, and a lamp probe that writes report ID 0 instead of 2 leaves the
 unit ignoring lamp reports until it is unplugged and replugged (or unbound and
 rebound on the USB bus).
 
-What it writes, at 20 Hz so the 2 Hz blinks land, is the payload Mixxx lists
+**Never rewrite an unchanged frame.** Measured on the unit: the same lights
+report sent twice a second makes every lamp whose bit is set blink at that rate
+— the deck reads a bit written again while already set as "blink me". So the
+frame is steady-only (no paused-PLAY blink) and written only when the lamps
+really change; the 5-second refresh re-asks for HID mode but does not repaint.
+
+What it writes is the payload Mixxx lists
 (PLAY, CUE, LOOP IN/OUT, RELOOP on byte 4; MASTER TEMPO on 5; JOG MODE and REV
 on 6; the three hot cues green/red on 7; BROWSE on 8), with the report ID 2 in
 front, which hidraw wants on write and strips on read.
