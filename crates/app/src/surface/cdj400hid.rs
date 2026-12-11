@@ -557,7 +557,14 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
             // re-asking clears them again and, since the frame has not changed,
             // nothing would put them back (a lamp that never lights).
             let mut last = [0xFFu8; 37];
+            let mut ticks = 0u32;
             loop {
+                // Diagnostic: what the shared indicators say, so a lamp that
+                // never lights can be told apart from a bit that never moves.
+                if ticks % 100 == 0 {
+                    log::info!("cdj400-hid: indicator bits 0x{:08x}", ind.load());
+                }
+                ticks = ticks.wrapping_add(1);
                 let frame = led_frame(&ind);
                 if frame != last {
                     use std::io::Write;
