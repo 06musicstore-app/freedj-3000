@@ -539,7 +539,10 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
     if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
         log::info!("cdj400-hid: driving the lamps on {node}");
         loop {
-            let Ok(mut dev) = std::fs::OpenOptions::new().write(true).open(&node) else {
+            // Read+write and a pause after the mode request: a lamp probe that
+            // opens the node for writing only, and paints in the same instant
+            // it asks for the mode, lights nothing on this deck.
+            let Ok(mut dev) = std::fs::OpenOptions::new().read(true).write(true).open(&node) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
@@ -547,6 +550,7 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
+            std::thread::sleep(Duration::from_millis(400));
             log::info!("cdj400-hid: HID mode requested, lamps live");
             // The mode request clears whatever lamps were lit, so the frame is
             // repainted straight after it — and asked for **once per open**:
