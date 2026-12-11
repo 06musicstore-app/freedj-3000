@@ -106,6 +106,10 @@ enum Act {
     LoopIn,
     LoopOut,
     Reloop,
+    /// LOOP 1/2X: halve the running loop's length.
+    LoopHalve,
+    /// LOOP 2X: double it.
+    LoopDouble,
     Reverse,
     JogMode,
     KeyLock,
@@ -114,7 +118,8 @@ enum Act {
     MemoryPrev,
     MemoryNext,
     MemoryDelete,
-    TagTrack,
+    /// TAG LIST: the deck's own key for this app's tag screen.
+    TagListScreen,
     Back,
     SeekBack,
     SeekForward,
@@ -125,9 +130,16 @@ enum Act {
     TempoReset,
     TempoRange,
     KnobPush,
+    /// A key this app has no action for (the deck's FX keys, its LOCK, BEAT
+    /// SELECT and TEXT MODE): the bit is watched so it can be logged, not
+    /// swallowed silently.
+    Ignored(&'static str),
 }
 
-/// The button table, bytes 0-7, as the family lays it out.
+/// The button table, bytes 0-7, from `janisso/cdj_400_hid`
+/// (`controllers/Pioneer-CDJ-400-HID.js`), the map debugged on this deck.
+/// Where it differs from Mixxx's family map it wins: byte 6 `0x01` is FX 1,
+/// not TAG TRACK, and LOOP 1/2X and 2X live at byte 1 `0x04`/`0x08`.
 const BITS: &[Bit] = &[
     // byte 0
     Bit { byte: 0, mask: 0x01, act: Act::Eject },
@@ -138,10 +150,13 @@ const BITS: &[Bit] = &[
     Bit { byte: 0, mask: 0x40, act: Act::Cue },
     Bit { byte: 0, mask: 0x80, act: Act::Play },
     // byte 1
+    Bit { byte: 1, mask: 0x04, act: Act::LoopHalve },
+    Bit { byte: 1, mask: 0x08, act: Act::LoopDouble },
     Bit { byte: 1, mask: 0x20, act: Act::Reloop },
     Bit { byte: 1, mask: 0x40, act: Act::LoopOut },
     Bit { byte: 1, mask: 0x80, act: Act::LoopIn },
     // byte 2
+    Bit { byte: 2, mask: 0x04, act: Act::Ignored("TEXT MODE") },
     Bit { byte: 2, mask: 0x08, act: Act::TimeMode },
     Bit { byte: 2, mask: 0x10, act: Act::MemoryDelete },
     Bit { byte: 2, mask: 0x20, act: Act::MemoryPrev },
@@ -154,7 +169,8 @@ const BITS: &[Bit] = &[
     Bit { byte: 3, mask: 0x10, act: Act::TempoRange },
     Bit { byte: 3, mask: 0x20, act: Act::KnobPush },
     Bit { byte: 3, mask: 0x40, act: Act::Back },
-    // byte 4: beat loops, 16 / 8 / 4 / 2
+    // byte 4
+    Bit { byte: 4, mask: 0x08, act: Act::Ignored("BEAT SELECT") },
     Bit { byte: 4, mask: 0x10, act: Act::BeatLoop(16.0) },
     Bit { byte: 4, mask: 0x20, act: Act::BeatLoop(8.0) },
     Bit { byte: 4, mask: 0x40, act: Act::BeatLoop(4.0) },
@@ -163,8 +179,13 @@ const BITS: &[Bit] = &[
     Bit { byte: 5, mask: 0x80, act: Act::HotCue(0) },
     Bit { byte: 5, mask: 0x40, act: Act::HotCue(1) },
     Bit { byte: 5, mask: 0x20, act: Act::HotCue(2) },
-    // byte 6
-    Bit { byte: 6, mask: 0x01, act: Act::TagTrack },
+    // byte 6: the deck's FX keys and LOCK, then TAG LIST
+    Bit { byte: 6, mask: 0x01, act: Act::Ignored("FX 1") },
+    Bit { byte: 6, mask: 0x02, act: Act::Ignored("FX 2") },
+    Bit { byte: 6, mask: 0x04, act: Act::Ignored("FX 3") },
+    Bit { byte: 6, mask: 0x08, act: Act::Ignored("FX HOLD") },
+    Bit { byte: 6, mask: 0x40, act: Act::Ignored("LOCK") },
+    Bit { byte: 6, mask: 0x80, act: Act::TagListScreen },
     // byte 7
     Bit { byte: 7, mask: 0x01, act: Act::Reverse },
 ];
@@ -174,12 +195,12 @@ const BITS: &[Bit] = &[
 /// found from one press without a capture session.
 const MAPPED: [u8; 8] = [
     0xFF, // 0: eject, prev, next, seek x2, cue, play
-    0xE0, // 1: reloop, loop out, loop in
-    0xF8, // 2: time, delete, call x2, memory
+    0xEC, // 1: loop halve/double, reloop, loop out, loop in
+    0xFC, // 2: text mode, time, delete, call x2, memory
     0x7E, // 3: jog mode, tempo reset, master tempo, tempo range, enter, back
-    0xF0, // 4: beat loops
+    0xF8, // 4: beat select, beat loops
     0xE0, // 5: hot cues 3, 2, 1
-    0x01, // 6: tag track
+    0xCF, // 6: fx 1-3, fx hold, lock, tag list
     0x21, // 7: reverse, platter touch
 ];
 
@@ -199,6 +220,10 @@ pub struct State {
     encoder_raw: Option<u16>,
     /// The previous report verbatim, to report bits nothing has mapped yet.
     raw: [u8; REPORT_LEN],
+    /// The loop length this surface last asked the deck for. LOOP 1/2X and 2X
+    /// work from it, because a surface owns no deck state and the app's loop
+    /// length is not on the bus.
+    loop_beats: f32,
 }
 
 impl Default for State {
@@ -212,6 +237,7 @@ impl Default for State {
             last_needle: None,
             encoder_raw: None,
             raw: [0; REPORT_LEN],
+            loop_beats: 4.0,
         }
     }
 }
@@ -271,7 +297,10 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             } else {
                 CE::HotCueRelease { slot }
             })),
-            Act::BeatLoop(beats) => out.push(Event::Deck(CE::BeatLoop { beats, held: now })),
+            Act::BeatLoop(beats) => {
+                st.loop_beats = beats;
+                out.push(Event::Deck(CE::BeatLoop { beats, held: now }));
+            }
             // Everything else acts on the press.
             _ if !now => continue,
             Act::Play => out.push(Event::Deck(CE::PlayPause)),
@@ -299,7 +328,17 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             // (`DeckApp` does exactly that with `Load` in BROWSE). BACK
             // (byte 3, 0x40) walks back up the tree.
             Act::KnobPush => out.push(Event::Deck(CE::Load)),
-            Act::TagTrack => out.push(Event::Ui(UiEvent::TagTrack)),
+            Act::TagListScreen => out.push(Event::Ui(UiEvent::Screen(crate::input::Screen::TagList))),
+            // LOOP 1/2X and 2X scale the length this surface last asked for.
+            Act::LoopHalve => {
+                st.loop_beats = (st.loop_beats / 2.0).clamp(1.0 / 32.0, 512.0);
+                out.push(Event::Deck(CE::BeatLoop { beats: st.loop_beats, held: false }));
+            }
+            Act::LoopDouble => {
+                st.loop_beats = (st.loop_beats * 2.0).clamp(1.0 / 32.0, 512.0);
+                out.push(Event::Deck(CE::BeatLoop { beats: st.loop_beats, held: false }));
+            }
+            Act::Ignored(name) => log::debug!("cdj400-hid: {name} pressed, no action mapped"),
             Act::Back => out.push(Event::Deck(CE::Back)),
             Act::SeekBack => out.push(Event::Ui(UiEvent::TrackSearch { next: false })),
             Act::SeekForward => out.push(Event::Ui(UiEvent::TrackSearch { next: true })),
@@ -660,6 +699,40 @@ mod tests {
         assert!(evs.is_empty(), "not a touch: {evs:?}");
         let evs = deck(&decode(&mut st, &report(0, 0xE0, 0, 0)));
         assert!(matches!(evs.as_slice(), [CE::JogTouch { touched: true }]), "{evs:?}");
+    }
+
+    #[test]
+    fn loop_halve_and_double_scale_the_length() {
+        // Byte 1 0x04 / 0x08, from the map debugged on this deck: they were
+        // missing entirely, which is why the LOOP 1/2X and 2X keys did nothing.
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[1] = 0x08;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::BeatLoop { beats, .. }] if (beats - 8.0).abs() < 1e-6), "{evs:?}");
+        r[1] = 0;
+        decode(&mut st, &r);
+        r[1] = 0x04;
+        let evs = deck(&decode(&mut st, &r));
+        assert!(matches!(evs.as_slice(), [CE::BeatLoop { beats, .. }] if (beats - 4.0).abs() < 1e-6), "{evs:?}");
+    }
+
+    #[test]
+    fn the_tag_list_key_opens_the_tag_screen() {
+        // Byte 6 0x80. Byte 6 0x01 is FX 1 on this deck, not TAG TRACK.
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[6] = 0x80;
+        let evs = decode(&mut st, &r);
+        assert!(
+            matches!(evs.as_slice(), [Event::Ui(UiEvent::Screen(crate::input::Screen::TagList))]),
+            "{evs:?}"
+        );
+        // FX 1 must not be mistaken for it.
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[6] = 0x01;
+        assert!(deck(&decode(&mut st, &r)).is_empty());
     }
 
     #[test]
