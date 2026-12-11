@@ -1987,9 +1987,22 @@ impl DeckApp {
                 match self.screen_mode {
                     // The CDJ-3000 stays in SEARCH on BACK (its SEARCH key leaves).
                     ScreenMode::Browse if self.settings.skin == settings::Skin::Cdj3000 && self.browser.in_search() => {}
-                    ScreenMode::Browse  => self.browser.back(),
+                    // Inside the list BACK walks up a level; at the top there is
+                    // nowhere to go, so it leaves the list for the deck. One key
+                    // then does both, which is what a CDJ-400 user expects.
+                    ScreenMode::Browse if self.browser.back() => {}
+                    ScreenMode::Browse => {
+                        self.screen_mode = ScreenMode::Playback;
+                        log::info!("screen → {:?}", self.screen_mode);
+                    }
                     ScreenMode::Menu if self.about => self.about = false,
                     ScreenMode::TagList | ScreenMode::Menu | ScreenMode::Source | ScreenMode::History => self.screen_mode = ScreenMode::Playback,
+                    // From the deck, BACK opens the list.
+                    ScreenMode::Playback => {
+                        self.browser.refresh();
+                        self.screen_mode = ScreenMode::Browse;
+                        log::info!("screen → {:?}", self.screen_mode);
+                    }
                     _ => {}
                 }
             }
@@ -2206,7 +2219,7 @@ impl DeckApp {
                     // the playback screen.
                     S::Open if self.settings.skin == settings::Skin::Cdj3000
                         && self.screen_mode == ScreenMode::Browse && self.browser.in_search() => {
-                        self.browser.back();
+                        let _ = self.browser.back();
                         self.screen_mode = ScreenMode::Playback;
                     }
                     S::Open => {

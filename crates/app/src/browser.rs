@@ -2104,32 +2104,38 @@ impl Browser {
         true
     }
 
-    pub fn back(&mut self) {
-        if self.playlist_only && matches!(self.stack.last(), Some(Loc::DbFolder(0) | Loc::RbTree(0))) { return; }
+    /// Go up a level. Returns whether it moved: at the top of a list there is
+    /// nowhere to go, and the caller uses that to leave BROWSE instead.
+    pub fn back(&mut self) -> bool {
+        if self.playlist_only && matches!(self.stack.last(), Some(Loc::DbFolder(0) | Loc::RbTree(0))) { return false; }
         // A source's categories are as far back as BACK goes, as on the unit:
         // from a category's top level (ALBUM's albums) it moves the highlight
         // into the category column, and there it does nothing.  The folders
         // and the other sources are reached through FOLDER and SOURCE, not by
         // backing out of the stick.
-        if self.cat_focus { return; }
-        if self.at_category_top() { self.cat_focus = true; return; }
-        if matches!(self.stack.last(), Some(Loc::DbRoot | Loc::RbRoot)) { return; }
+        if self.cat_focus { return false; }
+        if self.at_category_top() { self.cat_focus = true; return true; }
+        if matches!(self.stack.last(), Some(Loc::DbRoot | Loc::RbRoot)) { return false; }
         if self.stack.len() > 1 {
             self.stack.pop();
             let came_from = self.names.pop().unwrap_or_default();
             self.selected = 0;
             self.rebuild();
             self.when_listed(move |b| b.select_named(&came_from));
+            return true;
         } else if let Some(Loc::Fs(dir)) = self.stack.last().cloned() {
-            if self.floor.as_deref() == Some(dir.as_path()) { return; }
+            if self.floor.as_deref() == Some(dir.as_path()) { return false; }
             if let Some(parent) = dir.parent().map(Path::to_path_buf) {
                 self.stack = vec![Loc::Fs(parent)];
                 self.rebuild();
                 self.selected = self.entries.iter()
                     .position(|e| matches!(&e.kind, EntryKind::Descend(Loc::Fs(p)) if *p == dir))
                     .unwrap_or(0);
+                return true;
             }
+            return false;
         }
+        false
     }
 }
 

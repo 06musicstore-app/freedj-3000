@@ -167,6 +167,20 @@ const BITS: &[Bit] = &[
     Bit { byte: 7, mask: 0x01, act: Act::Reverse },
 ];
 
+/// Bits the table above already owns, per byte (0-7). Anything else that
+/// moves is logged, which is how a control nobody has identified yet gets
+/// found from one press without a capture session.
+const MAPPED: [u8; 8] = [
+    0xFF, // 0: eject, prev, next, seek x2, cue, play
+    0xE0, // 1: reloop, loop out, loop in
+    0xF8, // 2: time, delete, call x2, memory
+    0x6E, // 3: jog mode, tempo reset, master tempo, enter, back
+    0xF0, // 4: beat loops
+    0xE0, // 5: hot cues 3, 2, 1
+    0x01, // 6: tag track
+    0x21, // 7: reverse, platter touch
+];
+
 /// The platter touch sensor (byte 7). `0x40` (direction) and `0x80` (moving)
 /// are reported while the jog turns and are not a touch.
 const TOUCH_MASK: u8 = 0x20;
@@ -181,6 +195,8 @@ pub struct State {
     last_needle: Option<f32>,
     /// Browse knob position (bytes 10..11, u16 LE), so a turn becomes a delta.
     encoder_raw: Option<u16>,
+    /// The previous report verbatim, to report bits nothing has mapped yet.
+    raw: [u8; REPORT_LEN],
 }
 
 impl Default for State {
@@ -193,6 +209,7 @@ impl Default for State {
             last_tempo: None,
             last_needle: None,
             encoder_raw: None,
+            raw: [0; REPORT_LEN],
         }
     }
 }
@@ -212,6 +229,21 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
         return Vec::new();
     }
     let mut out = Vec::new();
+
+    // Anything in bytes 0-7 that is not in the table and just changed: say so
+    // once, with the bit, so an unidentified key can be named from one press.
+    if st.raw != [0; REPORT_LEN] {
+        for i in 0..MAPPED.len() {
+            let moved = (r[i] ^ st.raw[i]) & !MAPPED[i];
+            if moved != 0 {
+                log::info!(
+                    "cdj400-hid: unmapped bit in byte {i}: 0x{moved:02x} changed, byte now 0x{:02x}",
+                    r[i]
+                );
+            }
+        }
+    }
+    st.raw.copy_from_slice(&r[..REPORT_LEN]);
 
     // Buttons, bytes 0-7: edges only.
     for b in BITS {
@@ -289,10 +321,11 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
 
     // Tempo fader (bytes 12..13, i16 LE).
     // Deck geometry: position 0 is the bottom of travel (fastest), 1 the top
-    // (slowest). Measured on the unit: pushing the fader up raises the value
-    // to +1000, so up is 1.0.
+    // (slowest). The unit raises the value to +1000 with the fader pushed UP,
+    // and up is the slow end, so position = 0.5 - raw/2span. (First written
+    // with a plus and reported backwards on the hardware — this is the sign.)
     let raw = i16::from_le_bytes([r[12], r[13]]) as f32;
-    let position = (0.5 + raw / (2.0 * TEMPO_RAW_SPAN)).clamp(0.0, 1.0);
+    let position = (0.5 - raw / (2.0 * TEMPO_RAW_SPAN)).clamp(0.0, 1.0);
     // The deck repeats the fader in most reports; only a real move is an event.
     if st.last_tempo != Some(position) {
         st.last_tempo = Some(position);
@@ -559,8 +592,9 @@ mod tests {
         let bottom = deck(&decode(&mut st, &report(0, 0, -1000, 0)));
         match (&top[0], &bottom[0]) {
             (CE::TempoFader { position: t }, CE::TempoFader { position: b }) => {
-                assert!((t - 1.0).abs() < 1e-6, "top is 1.0, got {t}");
-                assert!((b - 0.0).abs() < 1e-6, "bottom is 0.0, got {b}");
+                // +1000 is the fader pushed up, which is the slow end: 0.0.
+                assert!((t - 0.0).abs() < 1e-6, "up is 0.0, got {t}");
+                assert!((b - 1.0).abs() < 1e-6, "down is 1.0, got {b}");
             }
             other => panic!("{other:?}"),
         }
