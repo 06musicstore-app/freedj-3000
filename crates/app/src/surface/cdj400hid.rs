@@ -457,128 +457,88 @@ fn open(target: &str) -> Result<(std::fs::File, String), String> {
     Err(format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus"))
 }
 
-/// Build the 36-byte **lights** report (`report ID 2`, then the payload) from
-/// the deck's indicators.
+/// Payload bytes of the lights report. The descriptor declares no report ID
+/// (`85 xx` is absent from it), so this is the whole report: 36 bytes with
+/// nothing in front.
+const LIGHTS_LEN: usize = 36;
+
+/// Build the 36-byte **lights** report from the deck's indicators.
 ///
-/// The payload offsets and bits are Mixxx's for the family
-/// (`Pioneer-CDJ-HID.js`, packet `lights`), whose own comment calls the packet
-/// an example to be worked out — so this is offered behind
-/// `OPENDECK_CDJ400_LEDS` and not switched on by default.
-fn led_frame(ind: &Indicators) -> [u8; 37] {
+/// Offsets and bits are Mixxx's for the CDJ family (`Pioneer-CDJ-HID.js`,
+/// packet `lights`), which the CDJ-400 shares; the master-tempo bit was
+/// confirmed on the unit with a one-bit probe. Lamps OpenDeck has no
+/// indicator for (the deck's own display, its screen keys) stay at 0 rather
+/// than being faked.
+fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
     use super::config::Indicator as I;
-    let mut f = [0u8; 37];
-    f[0] = 2; // report ID: hidraw wants it on write, strips it on read
-    // Payload byte n lives at f[n + 1]. Every lamp Mixxx maps for the family
-    // is here; the ones OpenDeck has no indicator for are marked and left 0
-    // rather than faked.
+    let mut f = [0u8; LIGHTS_LEN];
     let on = |i: I| ind.is_on(i, |_| None);
 
-    // ── byte 4 ──────────────────────────────────────────────────────────
-    // 0x01 screen_acue   — the deck's display, nothing to drive it with
-    // 0x02 remain        — "   "
-    // 0x04 screen_flag_1 — "   "
-    if on(I::Loop) { f[5] |= 0x08; }                 // 0x08 reloop_exit
-    if on(I::Loop) { f[5] |= 0x10; }                 // 0x10 cue_out (LOOP OUT)
-    if on(I::Loop) { f[5] |= 0x20; }                 // 0x20 cue_in  (LOOP IN)
-    // Steady only. The deck blinks a lamp whenever the same bit is written
-    // again while it is already set, so a blinking bit in this frame (the
-    // paused PLAY lamp, say) makes *every other* lamp blink with it — measured
-    // on the unit: one identical frame rewritten at 2 Hz blinks MASTER TEMPO.
-    if on(I::Cue) { f[5] |= 0x40; }        // 0x40 cue
-    if on(I::Playing) { f[5] |= 0x80; }    // 0x80 play
+    // byte 4: the transport lamps
+    if on(I::Loop) { f[4] |= 0x08; }        // reloop_exit
+    if on(I::Loop) { f[4] |= 0x10; }        // loop_out
+    if on(I::Loop) { f[4] |= 0x20; }        // loop_in
+    // Steady only: the deck blinks a lamp whose bit is written again while it
+    // is already set, so any blinking bit here blinks every other lamp with it
+    // (measured on the unit).
+    if on(I::Cue) { f[4] |= 0x40; }
+    if on(I::Playing) { f[4] |= 0x80; }
 
-    // ── byte 5 ──────────────────────────────────────────────────────────
-    // 0x01 screen_memory, 0x02 + 0x04 flags, 0x08 screen_wide,
-    // 0x10/0x20/0x40 the 16 % / 10 % / 6 % range lamps: the deck's display
-    // and its TEMPO RANGE readout, none of them exposed as indicators here.
-    if on(I::KeyLock) { f[6] |= 0x80; }              // 0x80 master_tempo
+    // byte 5: MASTER TEMPO (the deck's key lock)
+    if on(I::KeyLock) { f[5] |= 0x80; }
 
-    // ── byte 6 ──────────────────────────────────────────────────────────
-    // 0x01/0x02/0x04/0x08 beatloop 16/8/4/2 — OpenDeck reports the loop as a
-    //                     single bit, so which size to light is not known
-    if on(I::Slip) { f[7] |= 0x10; }                 // 0x10 reverse
-    if on(I::Vinyl) { f[7] |= 0x20; }                // 0x20 jog_dashed_circle
-    if on(I::Vinyl) { f[7] |= 0x40; }                // 0x40 jog_vinyl_logo
-    if on(I::Vinyl) { f[7] |= 0x80; }                // 0x80 jog_mode (VINYL)
+    // byte 6: jog mode / reverse
+    if on(I::Slip) { f[6] |= 0x10; }        // reverse
+    if on(I::Vinyl) { f[6] |= 0x20; }       // jog_dashed_circle
+    if on(I::Vinyl) { f[6] |= 0x40; }       // jog_vinyl_logo
+    if on(I::Vinyl) { f[6] |= 0x80; }       // jog_mode (VINYL)
 
-    // ── byte 7 ──────────────────────────────────────────────────────────
-    // 0x01 jog_touch_highlight and 0x02 screen_flag_9: no indicator.
-    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; 37]| {
-        if set { f[8] |= green } else { f[8] |= red }
+    // byte 7: the three hot cues, green when set and red when empty
+    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_LEN]| {
+        if set { f[7] |= green } else { f[7] |= red }
     };
-    cue_lamp(on(I::HotCue2), 0x08, 0x04, &mut f);    // hot cue 3
-    cue_lamp(on(I::HotCue1), 0x20, 0x10, &mut f);    // hot cue 2
-    cue_lamp(on(I::HotCue0), 0x80, 0x40, &mut f);    // hot cue 1
+    cue_lamp(on(I::HotCue2), 0x08, 0x04, &mut f);
+    cue_lamp(on(I::HotCue1), 0x20, 0x10, &mut f);
+    cue_lamp(on(I::HotCue0), 0x80, 0x40, &mut f);
 
-    // ── byte 8 ──────────────────────────────────────────────────────────
-    f[9] |= 0x01;                                    // browse: always available
-    // 0x02..0x20 flags, 0x40 menu, 0x80 taglist: the screen keys of the deck's
-    // own UI, which this app draws on the Pi's screen instead.
+    // byte 8: BROWSE, always available while the browser exists
+    f[8] |= 0x01;
     f
 }
 
-/// Report ID of the packet that asks the deck to take host lamp reports.
-/// Without it the deck accepts the writes and ignores them: the lamps stay
-/// dark (or blink on their own) with no error anywhere. Mixxx calls it
-/// `request_hid_mode` and keeps it as a separate packet for the same reason.
-const REPORT_MODE: u8 = 1;
-
-/// Ask the deck to listen to our lamp reports (payload byte 1 = 1).
-///
-/// The order matters on the hardware: an all-zero mode report first, then the
-/// request. A lamp probe that sent only the request lit nothing, and the same
-/// probe with both writes lights the lamp every time.
-fn request_hid_mode(dev: &mut std::fs::File) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut zero = [0u8; 37];
-    zero[0] = REPORT_MODE;
-    dev.write_all(&zero)?;
-    let mut f = [0u8; 37];
-    f[0] = REPORT_MODE;
-    f[2] = 1;
-    dev.write_all(&f)
-}
-
-/// Push the lamps to the deck whenever they change (20 Hz, so the 2 Hz blinks
-/// land), re-asking for HID mode every few seconds in case the deck dropped
-/// out of it. A write error means the deck was pulled: wait for it to come back.
+/// Push the lamps to the deck, writing the 36-byte report only when a lamp
+/// really changes: rewriting an unchanged frame makes the deck blink the bits
+/// that are set (measured on the unit).
 fn spawn_leds(node: String, ind: Arc<Indicators>) {
     if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
         log::info!("cdj400-hid: driving the lamps on {node}");
         loop {
-            // Read+write and a pause after the mode request: a lamp probe that
-            // opens the node for writing only, and paints in the same instant
-            // it asks for the mode, lights nothing on this deck.
-            let Ok(mut dev) = std::fs::OpenOptions::new().read(true).write(true).open(&node) else {
+            let Ok(mut dev) = std::fs::OpenOptions::new().write(true).open(&node) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
-            if request_hid_mode(&mut dev).is_err() {
-                std::thread::sleep(Duration::from_secs(2));
-                continue;
-            }
-            std::thread::sleep(Duration::from_millis(1000));
-            log::info!("cdj400-hid: HID mode requested, lamps live");
-            // The mode request clears whatever lamps were lit, so the frame is
-            // repainted straight after it — and asked for **once per open**:
-            // re-asking clears them again and, since the frame has not changed,
-            // nothing would put them back (a lamp that never lights).
-            let mut last = [0xFFu8; 37];
-            let mut ticks = 0u32;
+            let mut last = [0xFFu8; LIGHTS_LEN];
+            let mut first = true;
             loop {
-                // Diagnostic: what the shared indicators say, so a lamp that
-                // never lights can be told apart from a bit that never moves.
-                if ticks % 100 == 0 {
-                    log::info!("cdj400-hid: indicator bits 0x{:08x}", ind.load());
-                }
-                ticks = ticks.wrapping_add(1);
                 let frame = led_frame(&ind);
                 if frame != last {
                     use std::io::Write;
-                    if dev.write_all(&frame).is_err() {
-                        break;
+                    match dev.write_all(&frame) {
+                        Ok(()) => {
+                            if first {
+                                log::info!(
+                                    "cdj400-hid: first lamp frame written ({LIGHTS_LEN} bytes): {:02X?}",
+                                    frame
+                                );
+                                first = false;
+                            }
+                            last = frame;
+                        }
+                        Err(e) => {
+                            log::info!("cdj400-hid: lamp write failed ({e}), reopening");
+                            break;
+                        }
                     }
-                    last = frame;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -756,11 +716,22 @@ mod tests {
     }
 
     #[test]
-    fn the_lamp_frame_puts_the_report_id_first() {
+    fn the_lamp_frame_is_the_whole_report() {
         let f = led_frame(&Indicators::default());
-        assert_eq!(f[0], 2, "report ID on the wire");
-        // BROWSE lamp is always on while the browser is available.
-        assert_eq!(f[9] & 0x01, 0x01);
+        assert_eq!(f.len(), LIGHTS_LEN, "36 payload bytes, no report ID");
+        // The family's first four payload bytes are dummies: writing a report
+        // ID there shifted every lamp by one and lit nothing.
+        assert_eq!(f[0..4], [0, 0, 0, 0]);
+        assert_eq!(f[8] & 0x01, 0x01, "the BROWSE lamp is on");
+    }
+
+    #[test]
+    fn the_master_tempo_lamp_follows_key_lock() {
+        use super::super::bit;
+        let ind = Indicators::default();
+        assert_eq!(led_frame(&ind)[5] & 0x80, 0, "dark when key lock is off");
+        ind.store(bit::KEY_LOCK);
+        assert_eq!(led_frame(&ind)[5] & 0x80, 0x80, "lit while key lock is on");
     }
 
     #[test]
