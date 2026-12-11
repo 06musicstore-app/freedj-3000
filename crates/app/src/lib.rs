@@ -1987,10 +1987,10 @@ impl DeckApp {
                 match self.screen_mode {
                     // The CDJ-3000 stays in SEARCH on BACK (its SEARCH key leaves).
                     ScreenMode::Browse if self.settings.skin == settings::Skin::Cdj3000 && self.browser.in_search() => {}
-                    // Inside the list BACK walks up a level; at the top there is
-                    // nowhere to go, so it leaves the list for the deck. One key
-                    // then does both, which is what a CDJ-400 user expects.
-                    ScreenMode::Browse if self.browser.back() => {}
+                    // BACK is the way in and out of the list: from the deck it
+                    // opens BROWSE, from BROWSE it puts the deck back on
+                    // screen. Walking up the folders is the list's own BACK
+                    // key (and the browser's), so the one key stays a toggle.
                     ScreenMode::Browse => {
                         self.screen_mode = ScreenMode::Playback;
                         log::info!("screen → {:?}", self.screen_mode);
