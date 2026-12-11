@@ -457,58 +457,66 @@ fn open(target: &str) -> Result<(std::fs::File, String), String> {
     Err(format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus"))
 }
 
-/// Payload bytes of the lights report. The descriptor declares no report ID
-/// (`85 xx` is absent from it), so this is the whole report: 36 bytes with
-/// nothing in front.
-const LIGHTS_LEN: usize = 36;
+/// Payload bytes of the lights report, and the report ID the deck wants in
+/// front of them on the wire.
+///
+/// The descriptor has no Report ID item, yet a write of the 36 payload bytes
+/// alone lights nothing while the same bits sent as `[2, <36 bytes>]` light the
+/// lamp every time (measured with a one-bit probe). hidraw takes the first byte
+/// as the report number whenever the buffer is longer than the report, so the
+/// ID goes in front; the family's first four payload bytes are dummies, which is
+/// why an extra byte in front moves nothing else.
+const LIGHTS_PAYLOAD: usize = 36;
+const REPORT_ID_LIGHTS: u8 = 2;
 
-/// Build the 36-byte **lights** report from the deck's indicators.
+/// Build the lights report: the report ID, then 36 payload bytes.
 ///
 /// Offsets and bits are Mixxx's for the CDJ family (`Pioneer-CDJ-HID.js`,
 /// packet `lights`), which the CDJ-400 shares; the master-tempo bit was
-/// confirmed on the unit with a one-bit probe. Lamps OpenDeck has no
-/// indicator for (the deck's own display, its screen keys) stay at 0 rather
-/// than being faked.
-fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
+/// confirmed on the unit with a one-bit probe. Lamps OpenDeck has no indicator
+/// for (the deck's own display, its screen keys) stay at 0 rather than faked.
+fn led_frame(ind: &Indicators) -> [u8; LIGHTS_PAYLOAD + 1] {
     use super::config::Indicator as I;
-    let mut f = [0u8; LIGHTS_LEN];
+    let mut f = [0u8; LIGHTS_PAYLOAD + 1];
+    f[0] = REPORT_ID_LIGHTS;
     let on = |i: I| ind.is_on(i, |_| None);
+    // Payload byte n lives at f[n + 1].
 
     // byte 4: the transport lamps
-    if on(I::Loop) { f[4] |= 0x08; }        // reloop_exit
-    if on(I::Loop) { f[4] |= 0x10; }        // loop_out
-    if on(I::Loop) { f[4] |= 0x20; }        // loop_in
+    if on(I::Loop) { f[4 + 1] |= 0x08; }    // reloop_exit
+    if on(I::Loop) { f[4 + 1] |= 0x10; }    // loop_out
+    if on(I::Loop) { f[4 + 1] |= 0x20; }    // loop_in
     // Steady only: the deck blinks a lamp whose bit is written again while it
     // is already set, so any blinking bit here blinks every other lamp with it
     // (measured on the unit).
-    if on(I::Cue) { f[4] |= 0x40; }
-    if on(I::Playing) { f[4] |= 0x80; }
+    if on(I::Cue) { f[4 + 1] |= 0x40; }
+    if on(I::Playing) { f[4 + 1] |= 0x80; }
 
     // byte 5: MASTER TEMPO (the deck's key lock)
-    if on(I::KeyLock) { f[5] |= 0x80; }
+    if on(I::KeyLock) { f[5 + 1] |= 0x80; }
 
     // byte 6: jog mode / reverse
-    if on(I::Slip) { f[6] |= 0x10; }        // reverse
-    if on(I::Vinyl) { f[6] |= 0x20; }       // jog_dashed_circle
-    if on(I::Vinyl) { f[6] |= 0x40; }       // jog_vinyl_logo
-    if on(I::Vinyl) { f[6] |= 0x80; }       // jog_mode (VINYL)
+    if on(I::Slip) { f[6 + 1] |= 0x10; }    // reverse
+    if on(I::Vinyl) { f[6 + 1] |= 0x20; }   // jog_dashed_circle
+    if on(I::Vinyl) { f[6 + 1] |= 0x40; }   // jog_vinyl_logo
+    if on(I::Vinyl) { f[6 + 1] |= 0x80; }   // jog_mode (VINYL)
 
     // byte 7: the three hot cues, green when set and red when empty
-    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_LEN]| {
-        if set { f[7] |= green } else { f[7] |= red }
+    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_PAYLOAD + 1]| {
+        if set { f[7 + 1] |= green } else { f[7 + 1] |= red }
     };
     cue_lamp(on(I::HotCue2), 0x08, 0x04, &mut f);
     cue_lamp(on(I::HotCue1), 0x20, 0x10, &mut f);
     cue_lamp(on(I::HotCue0), 0x80, 0x40, &mut f);
 
     // byte 8: BROWSE, always available while the browser exists
-    f[8] |= 0x01;
+    f[8 + 1] |= 0x01;
     f
 }
 
-/// Push the lamps to the deck, writing the 36-byte report only when a lamp
-/// really changes: rewriting an unchanged frame makes the deck blink the bits
-/// that are set (measured on the unit).
+/// Push the lamps to the deck, writing only when a lamp really changes:
+/// rewriting an unchanged frame makes the deck blink the bits that are set
+/// (measured on the unit).
 fn spawn_leds(node: String, ind: Arc<Indicators>) {
     if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
         log::info!("cdj400-hid: driving the lamps on {node}");
@@ -517,28 +525,18 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
-            let mut last = [0xFFu8; LIGHTS_LEN];
+            let mut last = [0xFFu8; LIGHTS_PAYLOAD + 1];
             let mut first = true;
-            let mut ticks = 0u32;
             loop {
                 let frame = led_frame(&ind);
-                // Diagnostic: what this thread sees, so a lamp that stays dark
-                // can be told apart from a bit that never arrives.
-                if ticks % 100 == 0 {
-                    log::info!(
-                        "cdj400-hid: leds see bits 0x{:08x}, frame[4..9] {:02X?}",
-                        ind.load(),
-                        &frame[4..9]
-                    );
-                }
-                ticks = ticks.wrapping_add(1);
                 if frame != last {
                     use std::io::Write;
                     match dev.write_all(&frame) {
                         Ok(()) => {
                             if first {
                                 log::info!(
-                                    "cdj400-hid: first lamp frame written ({LIGHTS_LEN} bytes): {:02X?}",
+                                    "cdj400-hid: first lamp frame written ({} bytes): {:02X?}",
+                                    frame.len(),
                                     frame
                                 );
                                 first = false;
@@ -727,22 +725,23 @@ mod tests {
     }
 
     #[test]
-    fn the_lamp_frame_is_the_whole_report() {
+    fn the_lamp_frame_carries_the_report_id() {
         let f = led_frame(&Indicators::default());
-        assert_eq!(f.len(), LIGHTS_LEN, "36 payload bytes, no report ID");
-        // The family's first four payload bytes are dummies: writing a report
-        // ID there shifted every lamp by one and lit nothing.
-        assert_eq!(f[0..4], [0, 0, 0, 0]);
-        assert_eq!(f[8] & 0x01, 0x01, "the BROWSE lamp is on");
+        assert_eq!(f.len(), LIGHTS_PAYLOAD + 1);
+        assert_eq!(f[0], REPORT_ID_LIGHTS, "report ID on the wire");
+        // The family's first four payload bytes are dummies: the ID in front
+        // shifts nothing that matters.
+        assert_eq!(f[1..5], [0, 0, 0, 0]);
+        assert_eq!(f[9] & 0x01, 0x01, "the BROWSE lamp is on");
     }
 
     #[test]
     fn the_master_tempo_lamp_follows_key_lock() {
         use super::super::bit;
         let ind = Indicators::default();
-        assert_eq!(led_frame(&ind)[5] & 0x80, 0, "dark when key lock is off");
+        assert_eq!(led_frame(&ind)[6] & 0x80, 0, "dark when key lock is off");
         ind.store(bit::KEY_LOCK);
-        assert_eq!(led_frame(&ind)[5] & 0x80, 0x80, "lit while key lock is on");
+        assert_eq!(led_frame(&ind)[6] & 0x80, 0x80, "lit while key lock is on");
     }
 
     #[test]
