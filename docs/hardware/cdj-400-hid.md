@@ -150,6 +150,11 @@ back by itself, and a lamp probe that writes report ID 0 instead of 2 leaves the
 unit ignoring lamp reports until it is unplugged and replugged (or unbound and
 rebound on the USB bus).
 
+**The mode request is a one-shot per open, and it clears the lamps.** Asking
+for HID mode again wipes whatever was lit; re-asking every few seconds means
+the lamps go dark and stay dark, because the frame itself has not changed and
+nothing repaints it. Ask once, then paint.
+
 **Never rewrite an unchanged frame.** Measured on the unit: the same lights
 report sent twice a second makes every lamp whose bit is set blink at that rate
 — the deck reads a bit written again while already set as "blink me". So the

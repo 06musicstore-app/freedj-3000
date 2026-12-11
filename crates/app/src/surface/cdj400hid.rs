@@ -548,16 +548,12 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 continue;
             }
             log::info!("cdj400-hid: HID mode requested, lamps live");
+            // The mode request clears whatever lamps were lit, so the frame is
+            // repainted straight after it — and asked for **once per open**:
+            // re-asking clears them again and, since the frame has not changed,
+            // nothing would put them back (a lamp that never lights).
             let mut last = [0xFFu8; 37];
-            let mut ticks = 0u32;
             loop {
-                // Every 5 s: re-ask for the mode, so a deck that dropped out
-                // of HID mode comes back on its own. The lamps themselves are
-                // written **only** when they really change: rewriting an
-                // unchanged frame makes the deck blink the bits that are set.
-                if ticks % 100 == 0 && request_hid_mode(&mut dev).is_err() {
-                    break;
-                }
                 let frame = led_frame(&ind);
                 if frame != last {
                     use std::io::Write;
@@ -566,7 +562,6 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                     }
                     last = frame;
                 }
-                ticks = ticks.wrapping_add(1);
                 std::thread::sleep(Duration::from_millis(50));
             }
             std::thread::sleep(Duration::from_secs(2));
