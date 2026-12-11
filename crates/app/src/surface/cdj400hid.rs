@@ -232,15 +232,19 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
     }
     let mut out = Vec::new();
 
-    // Anything in bytes 0-7 that is not in the table and just changed: say so
-    // once, with the bit, so an unidentified key can be named from one press.
+    // Every change in bytes 0..=8, mapped or not, with the bit: this is how a
+    // key nobody has identified yet gets named from a single press (the bit
+    // that moves while the others stay put is the key), and how a key whose
+    // mapping is wrong gets spotted.
     if st.raw != [0; REPORT_LEN] {
-        for i in 0..MAPPED.len() {
-            let moved = (r[i] ^ st.raw[i]) & !MAPPED[i];
+        for i in 0..9 {
+            let moved = r[i] ^ st.raw[i];
             if moved != 0 {
                 log::info!(
-                    "cdj400-hid: unmapped bit in byte {i}: 0x{moved:02x} changed, byte now 0x{:02x}",
-                    r[i]
+                    "cdj400-hid: byte {i} 0x{:02x} -> 0x{:02x} (bit 0x{moved:02x}{})",
+                    st.raw[i],
+                    r[i],
+                    if moved & !MAPPED.get(i).copied().unwrap_or(0) != 0 { ", NOT MAPPED" } else { "" }
                 );
             }
         }
@@ -536,6 +540,10 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                                 );
                                 first = false;
                             }
+                            // Temporary: which bits we are sending, so a lamp
+                            // that stays dark can be told from a bit that
+                            // never arrives.
+                            log::info!("cdj400-hid: lamp frame {:02X?}", &frame[4..9]);
                             last = frame;
                         }
                         Err(e) => {
