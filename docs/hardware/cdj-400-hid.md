@@ -141,6 +141,14 @@ example still to be worked out, so it is **off unless asked for**:
 OPENDECK_CDJ400_LEDS=1 OPENDECK_CDJ400_HID=auto ./opendeck track.mp3
 ```
 
+**The lamp packet is 36 bytes starting with report ID 1.** Taken from
+`janisso/cdj_400_hid` (`controllers/python/cdj400_led_interactive.py`), written
+for this deck and debugged on hardware: `REPORT_ID = 0x01` — "confirmed working
+for LEDs" — and the packet length is the OUT endpoint's `wMaxPacketSize`, 36.
+The laminas sit at the very indices Mixxx lists (4 play/cue/loop, 5 master
+tempo, 6 jog mode/reverse, 7 hot cues, 8 browse). Report ID 2, or an ID in front
+of 36 payload bytes, is accepted by the kernel and lights nothing.
+
 **The lamps need the deck in HID mode first.** Before any lamp report the host
 must send report ID 1 with payload byte 1 = 1 (Mixxx's `request_hid_mode`
 packet). Without it the deck accepts the writes, reports no error, and ignores

@@ -457,60 +457,55 @@ fn open(target: &str) -> Result<(std::fs::File, String), String> {
     Err(format!("no {CDJ400_VID:04x}:{CDJ400_PID:04x} on the bus"))
 }
 
-/// Payload bytes of the lights report, and the report ID the deck wants in
-/// front of them on the wire.
+/// The lights report as the deck takes it: 36 bytes in all, the first being
+/// report ID **1**, and the lamps at the very indices Mixxx lists.
 ///
-/// The descriptor has no Report ID item, yet a write of the 36 payload bytes
-/// alone lights nothing while the same bits sent as `[2, <36 bytes>]` light the
-/// lamp every time (measured with a one-bit probe). hidraw takes the first byte
-/// as the report number whenever the buffer is longer than the report, so the
-/// ID goes in front; the family's first four payload bytes are dummies, which is
-/// why an extra byte in front moves nothing else.
-const LIGHTS_PAYLOAD: usize = 36;
-const REPORT_ID_LIGHTS: u8 = 2;
+/// Taken from `janisso/cdj_400_hid` (`controllers/python/cdj400_led_interactive.py`),
+/// a project written for this deck and debugged on hardware: `REPORT_ID = 0x01`
+/// — "confirmed working for LEDs" — and `REPORT_LENGTH = 36`, the OUT endpoint's
+/// `wMaxPacketSize`. Writing report ID 2, or shifting the lamps by one to make
+/// room for an ID, lights nothing at all on the unit.
+const LIGHTS_LEN: usize = 36;
+const REPORT_ID_LIGHTS: u8 = 1;
 
-/// Build the lights report: the report ID, then 36 payload bytes.
-///
-/// Offsets and bits are Mixxx's for the CDJ family (`Pioneer-CDJ-HID.js`,
-/// packet `lights`), which the CDJ-400 shares; the master-tempo bit was
-/// confirmed on the unit with a one-bit probe. Lamps OpenDeck has no indicator
-/// for (the deck's own display, its screen keys) stay at 0 rather than faked.
-fn led_frame(ind: &Indicators) -> [u8; LIGHTS_PAYLOAD + 1] {
+/// Build the 36-byte lights report: report ID 1, then the lamp bits at the
+/// family's indices (4 play/cue/loop, 5 master tempo, 6 jog mode/reverse,
+/// 7 hot cues, 8 browse). Lamps OpenDeck has no indicator for stay at 0.
+fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
     use super::config::Indicator as I;
-    let mut f = [0u8; LIGHTS_PAYLOAD + 1];
+    let mut f = [0u8; LIGHTS_LEN];
     f[0] = REPORT_ID_LIGHTS;
     let on = |i: I| ind.is_on(i, |_| None);
-    // Payload byte n lives at f[n + 1].
 
     // byte 4: the transport lamps
-    if on(I::Loop) { f[4 + 1] |= 0x08; }    // reloop_exit
-    if on(I::Loop) { f[4 + 1] |= 0x10; }    // loop_out
-    if on(I::Loop) { f[4 + 1] |= 0x20; }    // loop_in
+    if on(I::Loop) { f[4] |= 0x08; }        // reloop_exit
+    if on(I::Loop) { f[4] |= 0x10; }        // loop_out
+    if on(I::Loop) { f[4] |= 0x20; }        // loop_in
     // Steady only: the deck blinks a lamp whose bit is written again while it
     // is already set, so any blinking bit here blinks every other lamp with it
     // (measured on the unit).
-    if on(I::Cue) { f[4 + 1] |= 0x40; }
-    if on(I::Playing) { f[4 + 1] |= 0x80; }
+    if on(I::Cue) { f[4] |= 0x40; }
+    if on(I::Playing) { f[4] |= 0x80; }
 
     // byte 5: MASTER TEMPO (the deck's key lock)
-    if on(I::KeyLock) { f[5 + 1] |= 0x80; }
+    if on(I::KeyLock) { f[5] |= 0x80; }
 
     // byte 6: jog mode / reverse
-    if on(I::Slip) { f[6 + 1] |= 0x10; }    // reverse
-    if on(I::Vinyl) { f[6 + 1] |= 0x20; }   // jog_dashed_circle
-    if on(I::Vinyl) { f[6 + 1] |= 0x40; }   // jog_vinyl_logo
-    if on(I::Vinyl) { f[6 + 1] |= 0x80; }   // jog_mode (VINYL)
+    if on(I::Slip) { f[6] |= 0x10; }        // reverse
+    if on(I::Vinyl) { f[6] |= 0x20; }       // jog_dashed_circle
+    if on(I::Vinyl) { f[6] |= 0x40; }       // jog_vinyl_logo
+    if on(I::Vinyl) { f[6] |= 0x80; }       // jog_mode (VINYL)
 
     // byte 7: the three hot cues, green when set and red when empty
-    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_PAYLOAD + 1]| {
-        if set { f[7 + 1] |= green } else { f[7 + 1] |= red }
+    let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_LEN]| {
+        if set { f[7] |= green } else { f[7] |= red }
     };
     cue_lamp(on(I::HotCue2), 0x08, 0x04, &mut f);
     cue_lamp(on(I::HotCue1), 0x20, 0x10, &mut f);
     cue_lamp(on(I::HotCue0), 0x80, 0x40, &mut f);
 
     // byte 8: BROWSE, always available while the browser exists
-    f[8 + 1] |= 0x01;
+    f[8] |= 0x01;
     f
 }
 
@@ -525,7 +520,7 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
-            let mut last = [0xFFu8; LIGHTS_PAYLOAD + 1];
+            let mut last = [0xFFu8; LIGHTS_LEN];
             let mut first = true;
             loop {
                 let frame = led_frame(&ind);
@@ -725,23 +720,26 @@ mod tests {
     }
 
     #[test]
-    fn the_lamp_frame_carries_the_report_id() {
+    fn the_lamp_frame_is_36_bytes_starting_with_report_id_1() {
+        // Exactly what cdj400_led_interactive.py writes: REPORT_ID 0x01 and a
+        // 36-byte packet, the OUT endpoint's wMaxPacketSize.
         let f = led_frame(&Indicators::default());
-        assert_eq!(f.len(), LIGHTS_PAYLOAD + 1);
-        assert_eq!(f[0], REPORT_ID_LIGHTS, "report ID on the wire");
-        // The family's first four payload bytes are dummies: the ID in front
-        // shifts nothing that matters.
-        assert_eq!(f[1..5], [0, 0, 0, 0]);
-        assert_eq!(f[9] & 0x01, 0x01, "the BROWSE lamp is on");
+        assert_eq!(f.len(), 36);
+        assert_eq!(f[0], 1, "report ID 1 is the one the deck takes");
+        assert_eq!(f[1..4], [0, 0, 0], "the dummies stay zero");
+        assert_eq!(f[8] & 0x01, 0x01, "the BROWSE lamp is on");
     }
 
     #[test]
-    fn the_master_tempo_lamp_follows_key_lock() {
+    fn the_master_tempo_and_vinyl_lamps_follow_the_deck() {
         use super::super::bit;
         let ind = Indicators::default();
-        assert_eq!(led_frame(&ind)[6] & 0x80, 0, "dark when key lock is off");
+        assert_eq!(led_frame(&ind)[5] & 0x80, 0, "master tempo dark");
+        assert_eq!(led_frame(&ind)[6] & 0x80, 0, "vinyl dark");
         ind.store(bit::KEY_LOCK);
-        assert_eq!(led_frame(&ind)[6] & 0x80, 0x80, "lit while key lock is on");
+        assert_eq!(led_frame(&ind)[5] & 0x80, 0x80, "master tempo lit");
+        ind.store(bit::KEY_LOCK | bit::VINYL);
+        assert_eq!(led_frame(&ind)[6] & 0x80, 0x80, "vinyl lit");
     }
 
     #[test]
