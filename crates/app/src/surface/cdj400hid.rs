@@ -514,8 +514,24 @@ fn led_frame(ind: &Indicators) -> [u8; 37] {
     f
 }
 
+/// Report ID of the packet that asks the deck to take host lamp reports.
+/// Without it the deck accepts the writes and ignores them: the lamps stay
+/// dark (or blink on their own) with no error anywhere. Mixxx calls it
+/// `request_hid_mode` and keeps it as a separate packet for the same reason.
+const REPORT_MODE: u8 = 1;
+
+/// Ask the deck to listen to our lamp reports (payload byte 1 = 1).
+fn request_hid_mode(dev: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = [0u8; 37];
+    f[0] = REPORT_MODE;
+    f[2] = 1;
+    dev.write_all(&f)
+}
+
 /// Push the lamps to the deck whenever they change (20 Hz, so the 2 Hz blinks
-/// land). A write error means the deck was pulled: wait for it to come back.
+/// land), re-asking for HID mode every few seconds in case the deck dropped
+/// out of it. A write error means the deck was pulled: wait for it to come back.
 fn spawn_leds(node: String, ind: Arc<Indicators>) {
     if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
         log::info!("cdj400-hid: driving the lamps on {node}");
@@ -524,16 +540,29 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
+            if request_hid_mode(&mut dev).is_err() {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            log::info!("cdj400-hid: HID mode requested, lamps live");
             let mut last = [0xFFu8; 37];
+            let mut ticks = 0u32;
             loop {
                 let frame = led_frame(&ind);
-                if frame != last {
+                // Every 5 s: re-ask for the mode and repaint, so a deck that
+                // forgot us comes back on its own.
+                let refresh = ticks % 100 == 0;
+                if frame != last || refresh {
+                    if request_hid_mode(&mut dev).is_err() {
+                        break;
+                    }
                     use std::io::Write;
                     if dev.write_all(&frame).is_err() {
                         break;
                     }
                     last = frame;
                 }
+                ticks = ticks.wrapping_add(1);
                 std::thread::sleep(Duration::from_millis(50));
             }
             std::thread::sleep(Duration::from_secs(2));

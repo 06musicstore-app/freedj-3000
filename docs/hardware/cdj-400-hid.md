@@ -124,6 +124,7 @@ back from the trace log, never a guess from the family table:
 | tempo fader | `[12..13]` −1000 … +1000 | `TempoFader` |
 | browse knob click | `[10]` one count per detent | `BrowseEncoderDelta` |
 | browse knob push | `[3]00->20` | `Load` — ENTER: into the folder, or load the track |
+| TEMPO key | `[3]00->10` (the decoder's unmapped-bit log named it) | cycles 6 % → 10 % → 16 % → WIDE |
 | BROWSE / TEMPO RESET | `[3]` `0x20` / `0x04` | `Load` / fader back to centre |
 
 The platter turned by its rim reports `0x40`/`0x80` (direction, moving) and
@@ -139,6 +140,15 @@ example still to be worked out, so it is **off unless asked for**:
 ```sh
 OPENDECK_CDJ400_LEDS=1 OPENDECK_CDJ400_HID=auto ./opendeck track.mp3
 ```
+
+**The lamps need the deck in HID mode first.** Before any lamp report the host
+must send report ID 1 with payload byte 1 = 1 (Mixxx's `request_hid_mode`
+packet). Without it the deck accepts the writes, reports no error, and ignores
+them — the lamps stay dark, or blink on their own, which looks like a mapping
+bug and is not. The frame is re-asked every 5 s so a deck that forgets us comes
+back by itself, and a lamp probe that writes report ID 0 instead of 2 leaves the
+unit ignoring lamp reports until it is unplugged and replugged (or unbound and
+rebound on the USB bus).
 
 What it writes, at 20 Hz so the 2 Hz blinks land, is the payload Mixxx lists
 (PLAY, CUE, LOOP IN/OUT, RELOOP on byte 4; MASTER TEMPO on 5; JOG MODE and REV
