@@ -524,8 +524,15 @@ fn led_frame(ind: &Indicators) -> [u8; 37] {
 const REPORT_MODE: u8 = 1;
 
 /// Ask the deck to listen to our lamp reports (payload byte 1 = 1).
+///
+/// The order matters on the hardware: an all-zero mode report first, then the
+/// request. A lamp probe that sent only the request lit nothing, and the same
+/// probe with both writes lights the lamp every time.
 fn request_hid_mode(dev: &mut std::fs::File) -> std::io::Result<()> {
     use std::io::Write;
+    let mut zero = [0u8; 37];
+    zero[0] = REPORT_MODE;
+    dev.write_all(&zero)?;
     let mut f = [0u8; 37];
     f[0] = REPORT_MODE;
     f[2] = 1;
@@ -550,7 +557,7 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(1000));
             log::info!("cdj400-hid: HID mode requested, lamps live");
             // The mode request clears whatever lamps were lit, so the frame is
             // repainted straight after it — and asked for **once per open**:
