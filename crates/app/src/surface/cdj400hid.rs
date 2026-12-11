@@ -519,8 +519,19 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
             };
             let mut last = [0xFFu8; LIGHTS_LEN];
             let mut first = true;
+            let mut ticks = 0u32;
             loop {
                 let frame = led_frame(&ind);
+                // Diagnostic: what this thread sees, so a lamp that stays dark
+                // can be told apart from a bit that never arrives.
+                if ticks % 100 == 0 {
+                    log::info!(
+                        "cdj400-hid: leds see bits 0x{:08x}, frame[4..9] {:02X?}",
+                        ind.load(),
+                        &frame[4..9]
+                    );
+                }
+                ticks = ticks.wrapping_add(1);
                 if frame != last {
                     use std::io::Write;
                     match dev.write_all(&frame) {
