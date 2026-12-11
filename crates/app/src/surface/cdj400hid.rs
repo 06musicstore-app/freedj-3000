@@ -123,6 +123,7 @@ enum Act {
     HotCue(u8),
     BeatLoop(f32),
     TempoReset,
+    TempoRange,
     KnobPush,
 }
 
@@ -150,6 +151,7 @@ const BITS: &[Bit] = &[
     Bit { byte: 3, mask: 0x02, act: Act::JogMode },
     Bit { byte: 3, mask: 0x04, act: Act::TempoReset },
     Bit { byte: 3, mask: 0x08, act: Act::KeyLock },
+    Bit { byte: 3, mask: 0x10, act: Act::TempoRange },
     Bit { byte: 3, mask: 0x20, act: Act::KnobPush },
     Bit { byte: 3, mask: 0x40, act: Act::Back },
     // byte 4: beat loops, 16 / 8 / 4 / 2
@@ -174,7 +176,7 @@ const MAPPED: [u8; 8] = [
     0xFF, // 0: eject, prev, next, seek x2, cue, play
     0xE0, // 1: reloop, loop out, loop in
     0xF8, // 2: time, delete, call x2, memory
-    0x6E, // 3: jog mode, tempo reset, master tempo, enter, back
+    0x7E, // 3: jog mode, tempo reset, master tempo, tempo range, enter, back
     0xF0, // 4: beat loops
     0xE0, // 5: hot cues 3, 2, 1
     0x01, // 6: tag track
@@ -283,6 +285,11 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             Act::MemoryDelete => out.push(Event::Deck(CE::MemoryCueDelete)),
             // TEMPO RESET: back to 0 %, i.e. the middle of the fader's travel.
             Act::TempoReset => out.push(Event::Deck(CE::TempoFader { position: 0.5 })),
+            // TEMPO: the range key, 6 % -> 10 % -> 16 % -> WIDE and round
+            // again, which is the app's own TEMPO RANGE setting.
+            Act::TempoRange => out.push(Event::Ui(UiEvent::CycleSetting(
+                crate::settings::Setting::TempoRange,
+            ))),
             // The browse knob's push is ENTER: descend into the highlighted
             // folder, or load the highlighted track and go back to the deck
             // (`DeckApp` does exactly that with `Load` in BROWSE). BACK
@@ -651,6 +658,23 @@ mod tests {
         r[5] = 0;
         let evs = deck(&decode(&mut st, &r));
         assert!(matches!(evs.as_slice(), [CE::HotCueRelease { slot: 0 }]), "{evs:?}");
+    }
+
+    #[test]
+    fn the_tempo_key_cycles_the_range() {
+        let mut st = State::new();
+        let mut r = report(0, 0, 0, 0);
+        r[3] = 0x10; // TEMPO, as the deck reports it
+        let evs = decode(&mut st, &r);
+        assert!(
+            matches!(
+                evs.as_slice(),
+                [Event::Ui(UiEvent::CycleSetting(crate::settings::Setting::TempoRange))]
+            ),
+            "{evs:?}"
+        );
+        // Held: no repeat, one press one step.
+        assert!(decode(&mut st, &r).is_empty());
     }
 
     #[test]
