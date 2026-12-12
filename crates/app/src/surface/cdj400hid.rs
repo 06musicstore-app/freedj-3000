@@ -266,7 +266,7 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
         for i in 0..9 {
             let moved = r[i] ^ st.raw[i];
             if moved != 0 {
-                log::info!(
+                log::debug!(
                     "cdj400-hid: byte {i} 0x{:02x} -> 0x{:02x} (bit 0x{moved:02x}{})",
                     st.raw[i],
                     r[i],
@@ -533,11 +533,12 @@ fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
     // byte 5: MASTER TEMPO (the deck's key lock)
     if on(I::KeyLock) { f[5] |= 0x80; }
 
-    // byte 6: jog mode / reverse
+    // byte 6: the JOG MODE lamp and REV.
+    // 0x40 alone lights the button's LED *and* the ring around the platter;
+    // 0x20 and 0x80 light the ring only, and setting all three shows the ring
+    // with the button dark. Measured on the unit, one bit at a time.
     if on(I::Slip) { f[6] |= 0x10; }        // reverse
-    if on(I::Vinyl) { f[6] |= 0x20; }       // jog_dashed_circle
-    if on(I::Vinyl) { f[6] |= 0x40; }       // jog_vinyl_logo
-    if on(I::Vinyl) { f[6] |= 0x80; }       // jog_mode (VINYL)
+    if on(I::Vinyl) { f[6] |= 0x40; }       // jog mode: button + ring
 
     // byte 7: the three hot cues, green when set and red when empty
     let cue_lamp = |set: bool, red: u8, green: u8, f: &mut [u8; LIGHTS_LEN]| {
@@ -579,10 +580,6 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
                                 );
                                 first = false;
                             }
-                            // Temporary: which bits we are sending, so a lamp
-                            // that stays dark can be told from a bit that
-                            // never arrives.
-                            log::info!("cdj400-hid: lamp frame {:02X?}", &frame[4..9]);
                             last = frame;
                         }
                         Err(e) => {
@@ -820,7 +817,9 @@ mod tests {
         ind.store(bit::KEY_LOCK);
         assert_eq!(led_frame(&ind)[5] & 0x80, 0x80, "master tempo lit");
         ind.store(bit::KEY_LOCK | bit::VINYL);
-        assert_eq!(led_frame(&ind)[6] & 0x80, 0x80, "vinyl lit");
+        // 0x40 is the bit that lights the JOG MODE button together with the
+        // ring; the family's 0x20/0x80 light the ring alone, so they stay off.
+        assert_eq!(led_frame(&ind)[6], 0x40, "jog mode button + ring, nothing else");
     }
 
     #[test]
