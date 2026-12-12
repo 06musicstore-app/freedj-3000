@@ -1582,7 +1582,22 @@ impl DeckApp {
                     let sr_ch = self.audio.sample_rate as f64 * self.audio.channels as f64;
                     let step  = (sr_ch * crate::input::JOG_SECS_PER_TICK) as i64;
                     let cur   = self.audio.position.load(Ordering::Relaxed) as i64;
-                    let new   = (cur + delta as i64 * step).clamp(0, self.audio.len() as i64) as u64;
+                    let mut new = (cur + delta as i64 * step).clamp(0, self.audio.len() as i64);
+                    // A platter turn with a loop running stays *inside* the
+                    // loop: the wheel wraps round its bounds instead of the
+                    // loop being dropped.  `seek_to` leaves a loop when the
+                    // target is outside it — right for a hot cue or a needle
+                    // search, wrong for a scratch, which is a continuous move
+                    // and not a jump (a CDJ keeps looping under the hand).
+                    if self.audio.loop_active.load(Ordering::Relaxed) {
+                        let s = self.audio.loop_start.load(Ordering::Relaxed) as i64;
+                        let e = self.audio.loop_end.load(Ordering::Relaxed) as i64;
+                        let len = e - s;
+                        if len > 0 {
+                            new = s + (new - s).rem_euclid(len);
+                        }
+                    }
+                    let new = new as u64;
                     if self.audio.playing.load(Ordering::Relaxed) {
                         self.seek_to(new);
                     } else {
@@ -8674,6 +8689,35 @@ mod deck_tests {
         near(d.at(), at, "no jump");
         d.send(C::JogTouch { touched: true });
         assert!(!d.audio.playing.load(Ordering::Relaxed), "touched: the platter holds the track");
+        d.send(C::JogTouch { touched: false });
+    }
+
+    /// A platter turn with a loop running keeps the loop: only a *jump* (a hot
+    /// cue, a needle search) leaves it. The wheel wraps round the loop's bounds
+    /// instead, which is what the deck does under a hand.
+    #[test]
+    fn a_scratch_does_not_drop_the_loop() {
+        let mut d = deck(30.0);
+        d.settings.jog_vinyl = true;
+        d.send(C::Play);
+        d.run(1.0);
+        d.send(C::LoopIn);
+        d.run(0.5);
+        d.send(C::LoopOut);
+        let (s, e) = (
+            d.audio.loop_start.load(Ordering::Relaxed),
+            d.audio.loop_end.load(Ordering::Relaxed),
+        );
+        assert!(d.audio.loop_active.load(Ordering::Relaxed), "the loop is running");
+        // Turn the platter hard while holding it: well past the loop's end.
+        d.send(C::JogTouch { touched: true });
+        d.send(C::JogDelta { delta: 400, velocity_rpm: 0.0 });
+        assert!(
+            d.audio.loop_active.load(Ordering::Relaxed),
+            "the loop survives the scratch"
+        );
+        let pos = d.audio.position.load(Ordering::Relaxed);
+        assert!(pos >= s && pos < e, "scrubbed to {pos}, loop is {s}..{e}");
         d.send(C::JogTouch { touched: false });
     }
 
