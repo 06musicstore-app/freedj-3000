@@ -224,6 +224,10 @@ pub struct State {
     /// work from it, because a surface owns no deck state and the app's loop
     /// length is not on the bus.
     loop_beats: f32,
+    /// LOOP IN pressed and LOOP OUT not yet: the LOOP OUT lamp blinks until
+    /// the loop is closed, as it does on the unit. Shared with the lamp
+    /// thread, which is the one that blinks it.
+    loop_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for State {
@@ -238,6 +242,7 @@ impl Default for State {
             encoder_raw: None,
             raw: [0; REPORT_LEN],
             loop_beats: 4.0,
+            loop_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
@@ -245,6 +250,11 @@ impl Default for State {
 impl State {
     pub fn new() -> Self {
         State::default()
+    }
+
+    /// A state that shares the loop-pending flag with the lamp thread.
+    pub fn with_loop_flag(loop_pending: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        State { loop_pending, ..State::default() }
     }
 }
 
@@ -305,9 +315,18 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
             _ if !now => continue,
             Act::Play => out.push(Event::Deck(CE::PlayPause)),
             Act::Eject => out.push(Event::Deck(CE::Eject)),
-            Act::LoopIn => out.push(Event::Deck(CE::LoopIn)),
-            Act::LoopOut => out.push(Event::Deck(CE::LoopOut)),
-            Act::Reloop => out.push(Event::Deck(CE::Reloop)),
+            Act::LoopIn => {
+                st.loop_pending.store(true, std::sync::atomic::Ordering::Relaxed);
+                out.push(Event::Deck(CE::LoopIn));
+            }
+            Act::LoopOut => {
+                st.loop_pending.store(false, std::sync::atomic::Ordering::Relaxed);
+                out.push(Event::Deck(CE::LoopOut));
+            }
+            Act::Reloop => {
+                st.loop_pending.store(false, std::sync::atomic::Ordering::Relaxed);
+                out.push(Event::Deck(CE::Reloop));
+            }
             Act::Reverse => out.push(Event::Deck(CE::ReverseToggle)),
             Act::JogMode => out.push(Event::Deck(CE::JogModeToggle)),
             Act::KeyLock => out.push(Event::Deck(CE::KeyLockToggle)),
@@ -428,6 +447,8 @@ pub fn spawn_from_env(tx: Sender<Event>, ind: Arc<Indicators>) {
 fn run(target: &str, tx: Sender<Event>, ind: Arc<Indicators>) {
     let mut announced = false;
     let mut leds_started = false;
+    // LOOP IN pressed, LOOP OUT not yet: the lamp thread blinks LOOP OUT.
+    let loop_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
         let (mut dev, name) = match open(target) {
             Ok(d) => d,
@@ -447,10 +468,10 @@ fn run(target: &str, tx: Sender<Event>, ind: Arc<Indicators>) {
         // for the family, never confirmed on a CDJ-400.
         if !leds_started && std::env::var("OPENDECK_CDJ400_LEDS").is_ok() {
             leds_started = true;
-            spawn_leds(name.clone(), Arc::clone(&ind));
+            spawn_leds(name.clone(), Arc::clone(&ind), Arc::clone(&loop_pending));
         }
 
-        let mut st = State::new();
+        let mut st = State::with_loop_flag(Arc::clone(&loop_pending));
         let mut buf = [0u8; REPORT_LEN];
         loop {
             match dev.read(&mut buf) {
@@ -514,16 +535,22 @@ const REPORT_ID_LIGHTS: u8 = 1;
 /// Build the 36-byte lights report: report ID 1, then the lamp bits at the
 /// family's indices (4 play/cue/loop, 5 master tempo, 6 jog mode/reverse,
 /// 7 hot cues, 8 browse). Lamps OpenDeck has no indicator for stay at 0.
-fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
+fn led_frame(ind: &Indicators, loop_pending: bool, blink_on: bool) -> [u8; LIGHTS_LEN] {
     use super::config::Indicator as I;
     let mut f = [0u8; LIGHTS_LEN];
     f[0] = REPORT_ID_LIGHTS;
     let on = |i: I| ind.is_on(i, |_| None);
 
-    // byte 4: the transport lamps
-    if on(I::Loop) { f[4] |= 0x08; }        // reloop_exit
-    if on(I::Loop) { f[4] |= 0x10; }        // loop_out
-    if on(I::Loop) { f[4] |= 0x20; }        // loop_in
+    // byte 4: the transport lamps.
+    // The loop pair behaves as it does on the unit: LOOP IN lights when the
+    // loop is opened, LOOP OUT blinks until it is closed, and both are steady
+    // while the loop runs. The blink is ours: the deck follows the bit, and a
+    // bit rewritten while already set would blink *every* lamp (measured).
+    let looping = on(I::Loop);
+    if looping && !loop_pending { f[4] |= 0x08; }        // reloop_exit
+    if loop_pending { if blink_on { f[4] |= 0x10; } }    // loop_out: blinking
+    else if looping { f[4] |= 0x10; }                    // loop_out: steady
+    if looping || loop_pending { f[4] |= 0x20; }         // loop_in
     // Steady only: the deck blinks a lamp whose bit is written again while it
     // is already set, so any blinking bit here blinks every other lamp with it
     // (measured on the unit).
@@ -556,7 +583,7 @@ fn led_frame(ind: &Indicators) -> [u8; LIGHTS_LEN] {
 /// Push the lamps to the deck, writing only when a lamp really changes:
 /// rewriting an unchanged frame makes the deck blink the bits that are set
 /// (measured on the unit).
-fn spawn_leds(node: String, ind: Arc<Indicators>) {
+fn spawn_leds(node: String, ind: Arc<Indicators>, loop_pending: Arc<std::sync::atomic::AtomicBool>) {
     if let Err(e) = std::thread::Builder::new().name("cdj400-leds".into()).spawn(move || {
         log::info!("cdj400-hid: driving the lamps on {node}");
         loop {
@@ -566,8 +593,15 @@ fn spawn_leds(node: String, ind: Arc<Indicators>) {
             };
             let mut last = [0xFFu8; LIGHTS_LEN];
             let mut first = true;
+            let mut ticks = 0u32;
             loop {
-                let frame = led_frame(&ind);
+                // 250 ms on, 250 ms off: the LOOP OUT blink while the loop is
+                // still open. Nothing else in the frame moves, so the other
+                // lamps stay steady.
+                let pending = loop_pending.load(std::sync::atomic::Ordering::Relaxed);
+                let blink_on = (ticks / 5).is_multiple_of(2);
+                let frame = led_frame(&ind, pending, blink_on);
+                ticks = ticks.wrapping_add(1);
                 if frame != last {
                     use std::io::Write;
                     match dev.write_all(&frame) {
@@ -733,6 +767,22 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_out_lamp_blinks_until_the_loop_is_closed() {
+        use super::super::bit;
+        let ind = Indicators::default();
+        // LOOP IN pressed, LOOP OUT not yet: IN steady, OUT blinking.
+        assert_eq!(led_frame(&ind, true, true)[4] & 0x20, 0x20, "loop in lit");
+        assert_eq!(led_frame(&ind, true, true)[4] & 0x10, 0x10, "loop out on in phase");
+        assert_eq!(led_frame(&ind, true, false)[4] & 0x10, 0, "loop out off in the other phase");
+        // Closed and running: both steady, reloop lit.
+        ind.store(bit::LOOP);
+        let f = led_frame(&ind, false, false);
+        assert_eq!(f[4] & 0x20, 0x20, "loop in steady");
+        assert_eq!(f[4] & 0x10, 0x10, "loop out steady");
+        assert_eq!(f[4] & 0x08, 0x08, "reloop lit");
+    }
+
+    #[test]
     fn hot_cues_are_held() {
         let mut st = State::new();
         assert!(deck(&decode(&mut st, &report(0, 0, 0, 0))).is_empty());
@@ -801,7 +851,7 @@ mod tests {
     fn the_lamp_frame_is_36_bytes_starting_with_report_id_1() {
         // Exactly what cdj400_led_interactive.py writes: REPORT_ID 0x01 and a
         // 36-byte packet, the OUT endpoint's wMaxPacketSize.
-        let f = led_frame(&Indicators::default());
+        let f = led_frame(&Indicators::default(), false, true);
         assert_eq!(f.len(), 36);
         assert_eq!(f[0], 1, "report ID 1 is the one the deck takes");
         assert_eq!(f[1..4], [0, 0, 0], "the dummies stay zero");
@@ -812,14 +862,14 @@ mod tests {
     fn the_master_tempo_and_vinyl_lamps_follow_the_deck() {
         use super::super::bit;
         let ind = Indicators::default();
-        assert_eq!(led_frame(&ind)[5] & 0x80, 0, "master tempo dark");
-        assert_eq!(led_frame(&ind)[6] & 0x80, 0, "vinyl dark");
+        assert_eq!(led_frame(&ind, false, true)[5] & 0x80, 0, "master tempo dark");
+        assert_eq!(led_frame(&ind, false, true)[6] & 0x40, 0, "vinyl dark");
         ind.store(bit::KEY_LOCK);
-        assert_eq!(led_frame(&ind)[5] & 0x80, 0x80, "master tempo lit");
+        assert_eq!(led_frame(&ind, false, true)[5] & 0x80, 0x80, "master tempo lit");
         ind.store(bit::KEY_LOCK | bit::VINYL);
         // 0x40 is the bit that lights the JOG MODE button together with the
         // ring; the family's 0x20/0x80 light the ring alone, so they stay off.
-        assert_eq!(led_frame(&ind)[6], 0x40, "jog mode button + ring, nothing else");
+        assert_eq!(led_frame(&ind, false, true)[6], 0x40, "jog mode button + ring, nothing else");
     }
 
     #[test]
