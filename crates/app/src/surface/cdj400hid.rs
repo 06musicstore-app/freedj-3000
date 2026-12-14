@@ -636,6 +636,12 @@ fn spawn_leds(node: String, ind: Arc<Indicators>, loop_pending: Arc<std::sync::a
                 } else {
                     (0, 0, 0)
                 };
+                if ticks % 20 == 0 {
+                    log::info!(
+                        "cdj400-hid: ring time {:02}:{:02}.{:02} loaded={} pos_ms={} attached={}",
+                        time.0, time.1, time.2, live.loaded, live.position_ms, attached()
+                    );
+                }
                 let frame = led_frame(&ind, pending, blink_on, time);
                 ticks = ticks.wrapping_add(1);
                 if frame != last {
