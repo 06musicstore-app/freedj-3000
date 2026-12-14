@@ -637,7 +637,7 @@ fn spawn_leds(node: String, ind: Arc<Indicators>, loop_pending: Arc<std::sync::a
                     (0, 0, 0)
                 };
                 if ticks % 20 == 0 {
-                    log::info!(
+                    log::debug!(
                         "cdj400-hid: ring time {:02}:{:02}.{:02} loaded={} pos_ms={} attached={}",
                         time.0, time.1, time.2, live.loaded, live.position_ms, attached()
                     );
@@ -646,13 +646,20 @@ fn spawn_leds(node: String, ind: Arc<Indicators>, loop_pending: Arc<std::sync::a
                 ticks = ticks.wrapping_add(1);
                 if frame != last {
                     use std::io::Write;
-                    match dev.write_all(&frame) {
+                    // The deck wants the report prefixed with a zero byte: it is
+                    // what VirtualDJ writes (37 bytes), and without it the time
+                    // bytes are read one place off and the jog ring does not
+                    // move (measured: 36 bytes = still, 37 with the zero = the
+                    // wedge travels with the seconds).
+                    let mut out = [0u8; LIGHTS_LEN + 1];
+                    out[1..].copy_from_slice(&frame);
+                    match dev.write_all(&out) {
                         Ok(()) => {
                             if first {
                                 log::info!(
                                     "cdj400-hid: first lamp frame written ({} bytes): {:02X?}",
-                                    frame.len(),
-                                    frame
+                                    out.len(),
+                                    out
                                 );
                                 first = false;
                             }
