@@ -4559,7 +4559,7 @@ impl DeckApp {
         if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = self.stems_view();
-        if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
+        if self.indicators.cdj.active() || surface::cdj400hid::attached() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
         perf_accum("make_snapshot", _t_snap.elapsed());
 
         // Screen layout in logical points; the shader gets its two rects in pixels.
@@ -4842,7 +4842,7 @@ impl DeckApp {
         if self.local_peer.is_some() && cdj3000::waveform_view(&self.egui_ctx) { snap.remote_wave = self.local_peer.clone(); snap.layer_peer = true; }
         snap.notice = self.notice.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(m, _)| m.as_str());
         snap.stems = stems_view;
-        if self.indicators.cdj.active() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
+        if self.indicators.cdj.active() || surface::cdj400hid::attached() { Self::feed_cdj(&self.indicators.cdj, &self.waveform, &snap); }
 
         // Dev: OPENDECK_SCREENSHOT=path captures frame 90 (or
         // OPENDECK_SCREENSHOT_FRAME=n) and exits.

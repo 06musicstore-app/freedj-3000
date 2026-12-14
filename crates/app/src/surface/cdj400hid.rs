@@ -429,6 +429,16 @@ pub fn decode(st: &mut State, r: &[u8]) -> Vec<Event> {
 /// Start the transport when `OPENDECK_CDJ400_HID` is set. Returns at once; the
 /// device is watched for on its own thread, so plugging the deck in after
 /// launch (or re-plugging it) just starts working.
+/// Is a CDJ-400 attached right now?  The app mirrors the deck's live status
+/// (`lanhid::Feed`) only while a CDJ in Control Mode is on the network; the
+/// lamp thread needs it too, for the time the jog ring is drawn from.
+static ATTACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while the deck is open.
+pub fn attached() -> bool {
+    ATTACHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn spawn_from_env(tx: Sender<Event>, ind: Arc<Indicators>) {
     let Ok(target) = std::env::var("OPENDECK_CDJ400_HID") else {
         return;
@@ -463,6 +473,7 @@ fn run(target: &str, tx: Sender<Event>, ind: Arc<Indicators>) {
         };
         log::info!("cdj400-hid: {name} is a PIONEER CDJ-400");
         announced = false;
+        ATTACHED.store(true, std::sync::atomic::Ordering::Relaxed);
 
         // The lamps are opt-in: the output report's layout is Mixxx's guess
         // for the family, never confirmed on a CDJ-400.
@@ -487,6 +498,7 @@ fn run(target: &str, tx: Sender<Event>, ind: Arc<Indicators>) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => {
                     log::info!("cdj400-hid: {name} gone ({e}), watching for it");
+                    ATTACHED.store(false, std::sync::atomic::Ordering::Relaxed);
                     break;
                 }
             }
@@ -535,7 +547,12 @@ const REPORT_ID_LIGHTS: u8 = 1;
 /// Build the 36-byte lights report: report ID 1, then the lamp bits at the
 /// family's indices (4 play/cue/loop, 5 master tempo, 6 jog mode/reverse,
 /// 7 hot cues, 8 browse). Lamps OpenDeck has no indicator for stay at 0.
-fn led_frame(ind: &Indicators, loop_pending: bool, blink_on: bool) -> [u8; LIGHTS_LEN] {
+fn led_frame(
+    ind: &Indicators,
+    loop_pending: bool,
+    blink_on: bool,
+    time: (u8, u8, u8),
+) -> [u8; LIGHTS_LEN] {
     use super::config::Indicator as I;
     let mut f = [0u8; LIGHTS_LEN];
     f[0] = REPORT_ID_LIGHTS;
@@ -577,6 +594,14 @@ fn led_frame(ind: &Indicators, loop_pending: bool, blink_on: bool) -> [u8; LIGHT
 
     // byte 8: BROWSE, always available while the browser exists
     f[8] |= 0x01;
+
+    // bytes 12-14: the time (minutes, seconds, hundredths).  The deck draws the
+    // jog ring from it: with the seconds running the lit wedge travels round
+    // the platter.  Captured from VirtualDJ driving this deck — it sends ~64
+    // frames a second, the time advancing, and nothing else that changes.
+    f[12] = time.0;
+    f[13] = time.1;
+    f[14] = time.2;
     f
 }
 
@@ -600,7 +625,18 @@ fn spawn_leds(node: String, ind: Arc<Indicators>, loop_pending: Arc<std::sync::a
                 // lamps stay steady.
                 let pending = loop_pending.load(std::sync::atomic::Ordering::Relaxed);
                 let blink_on = (ticks / 5).is_multiple_of(2);
-                let frame = led_frame(&ind, pending, blink_on);
+                // The time the deck shows: elapsed minutes, seconds, hundredths.
+                // It only moves while a track plays, so a paused deck writes
+                // nothing and the ring stands still.
+                let live = ind.cdj.live();
+                let time = if live.loaded {
+                    let ms = live.position_ms;
+                    let s = ms / 1000;
+                    (((s / 60) % 60) as u8, (s % 60) as u8, ((ms % 1000) / 10) as u8)
+                } else {
+                    (0, 0, 0)
+                };
+                let frame = led_frame(&ind, pending, blink_on, time);
                 ticks = ticks.wrapping_add(1);
                 if frame != last {
                     use std::io::Write;
@@ -767,16 +803,24 @@ mod tests {
     }
 
     #[test]
+    fn the_time_goes_in_bytes_12_to_14() {
+        // The deck draws the jog ring from the time: minutes, seconds,
+        // hundredths.  Captured from VirtualDJ driving this deck.
+        let f = led_frame(&Indicators::default(), false, true, (2, 34, 56));
+        assert_eq!((f[12], f[13], f[14]), (2, 34, 56));
+    }
+
+    #[test]
     fn the_loop_out_lamp_blinks_until_the_loop_is_closed() {
         use super::super::bit;
         let ind = Indicators::default();
         // LOOP IN pressed, LOOP OUT not yet: IN steady, OUT blinking.
-        assert_eq!(led_frame(&ind, true, true)[4] & 0x20, 0x20, "loop in lit");
-        assert_eq!(led_frame(&ind, true, true)[4] & 0x10, 0x10, "loop out on in phase");
-        assert_eq!(led_frame(&ind, true, false)[4] & 0x10, 0, "loop out off in the other phase");
+        assert_eq!(led_frame(&ind, true, true, (0, 0, 0))[4] & 0x20, 0x20, "loop in lit");
+        assert_eq!(led_frame(&ind, true, true, (0, 0, 0))[4] & 0x10, 0x10, "loop out on in phase");
+        assert_eq!(led_frame(&ind, true, false, (0, 0, 0))[4] & 0x10, 0, "loop out off in the other phase");
         // Closed and running: both steady, reloop lit.
         ind.store(bit::LOOP);
-        let f = led_frame(&ind, false, false);
+        let f = led_frame(&ind, false, false, (0, 0, 0));
         assert_eq!(f[4] & 0x20, 0x20, "loop in steady");
         assert_eq!(f[4] & 0x10, 0x10, "loop out steady");
         assert_eq!(f[4] & 0x08, 0x08, "reloop lit");
@@ -851,7 +895,7 @@ mod tests {
     fn the_lamp_frame_is_36_bytes_starting_with_report_id_1() {
         // Exactly what cdj400_led_interactive.py writes: REPORT_ID 0x01 and a
         // 36-byte packet, the OUT endpoint's wMaxPacketSize.
-        let f = led_frame(&Indicators::default(), false, true);
+        let f = led_frame(&Indicators::default(), false, true, (0, 0, 0));
         assert_eq!(f.len(), 36);
         assert_eq!(f[0], 1, "report ID 1 is the one the deck takes");
         assert_eq!(f[1..4], [0, 0, 0], "the dummies stay zero");
@@ -862,14 +906,14 @@ mod tests {
     fn the_master_tempo_and_vinyl_lamps_follow_the_deck() {
         use super::super::bit;
         let ind = Indicators::default();
-        assert_eq!(led_frame(&ind, false, true)[5] & 0x80, 0, "master tempo dark");
-        assert_eq!(led_frame(&ind, false, true)[6] & 0x40, 0, "vinyl dark");
+        assert_eq!(led_frame(&ind, false, true, (0, 0, 0))[5] & 0x80, 0, "master tempo dark");
+        assert_eq!(led_frame(&ind, false, true, (0, 0, 0))[6] & 0x40, 0, "vinyl dark");
         ind.store(bit::KEY_LOCK);
-        assert_eq!(led_frame(&ind, false, true)[5] & 0x80, 0x80, "master tempo lit");
+        assert_eq!(led_frame(&ind, false, true, (0, 0, 0))[5] & 0x80, 0x80, "master tempo lit");
         ind.store(bit::KEY_LOCK | bit::VINYL);
         // 0x40 is the bit that lights the JOG MODE button together with the
         // ring; the family's 0x20/0x80 light the ring alone, so they stay off.
-        assert_eq!(led_frame(&ind, false, true)[6], 0x40, "jog mode button + ring, nothing else");
+        assert_eq!(led_frame(&ind, false, true, (0, 0, 0))[6], 0x40, "jog mode button + ring, nothing else");
     }
 
     #[test]

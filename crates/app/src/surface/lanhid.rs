@@ -291,7 +291,9 @@ impl Feed {
         *self.live.lock().unwrap() = l;
     }
 
-    fn live(&self) -> Live {
+    /// A snapshot of the deck as the app last published it.  The CDJ-400
+    /// lamp thread reads the time from here to draw its jog ring.
+    pub fn live(&self) -> Live {
         self.live.lock().unwrap().clone()
     }
 
